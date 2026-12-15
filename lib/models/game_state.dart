@@ -258,6 +258,7 @@ class GameStateSnapshot {
     this.phase = GamePhase.lobby,
     this.players = const [],
     this.settings = const LobbySettings(),
+    this.mediaModeRevision = 0,
     this.activeRound,
     this.lastRoundSummary,
     this.revealAutoAdvanceEndsAtServerMs,
@@ -271,6 +272,7 @@ class GameStateSnapshot {
   final GamePhase phase;
   final List<Player> players;
   final LobbySettings settings;
+  final int mediaModeRevision;
   final ActiveRoundInfo? activeRound;
   final RoundSummary? lastRoundSummary;
   final int? revealAutoAdvanceEndsAtServerMs;
@@ -284,6 +286,7 @@ class GameStateSnapshot {
     GamePhase? phase,
     List<Player>? players,
     LobbySettings? settings,
+    int? mediaModeRevision,
     ActiveRoundInfo? activeRound,
     bool clearActiveRound = false,
     RoundSummary? lastRoundSummary,
@@ -300,6 +303,7 @@ class GameStateSnapshot {
       phase: phase ?? this.phase,
       players: players ?? this.players,
       settings: settings ?? this.settings,
+      mediaModeRevision: mediaModeRevision ?? this.mediaModeRevision,
       activeRound: clearActiveRound ? null : (activeRound ?? this.activeRound),
       lastRoundSummary: clearLastRoundSummary
           ? null

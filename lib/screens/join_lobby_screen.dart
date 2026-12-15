@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../models/protocol_message.dart';
 import '../services/game_controller.dart';
+import '../services/startup_permissions_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/qr_join_parser.dart';
-import 'lobby_screen.dart';
+import 'media_prep_screen.dart';
 import 'qr_scan_screen.dart';
 
 class JoinLobbyScreen extends StatefulWidget {
@@ -41,7 +43,10 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
     if (ok) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => LobbyScreen(controller: widget.controller),
+          builder: (_) => MediaPrepScreen(
+            controller: widget.controller,
+            isPostJoinFlow: true,
+          ),
         ),
       );
     } else if (widget.controller.lastError != null) {
@@ -52,6 +57,25 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
   }
 
   Future<void> _scanQrAndJoin() async {
+    final granted = await StartupPermissionsService.requestCameraPermission();
+    if (!mounted) return;
+    if (!granted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Kamera-Zugriff wird benötigt, um den QR-Code zu scannen.',
+          ),
+          action: SnackBarAction(
+            label: 'Einstellungen',
+            onPressed: () {
+              openAppSettings();
+            },
+          ),
+        ),
+      );
+      return;
+    }
+
     final target = await Navigator.of(context).push<QrJoinTarget>(
       MaterialPageRoute<QrJoinTarget>(
         builder: (_) => const QrScanScreen(),
@@ -61,6 +85,114 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
     _ipController.text = target.hostIp;
     _portController.text = target.port.toString();
     await _connectTo(target.hostIp, target.port);
+  }
+
+  Future<void> _showManualJoinSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) {
+        final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Icon(Icons.lan_rounded, color: AppColors.sky),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Manuell per IP verbinden',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextField(
+                      key: const Key('manual_ip_field'),
+                      controller: _ipController,
+                      autofocus: true,
+                      keyboardType: TextInputType.url,
+                      decoration: const InputDecoration(
+                        labelText: 'Host-IP',
+                        hintText: '192.168.1.42',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 1,
+                    child: TextField(
+                      key: const Key('manual_port_field'),
+                      controller: _portController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Port',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  label: const Text('127.0.0.1 (Lokal)'),
+                  onPressed: () {
+                    _ipController.text = '127.0.0.1';
+                    _portController.text = '8765';
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                key: const Key('manual_connect_submit_btn'),
+                onPressed: () {
+                  final ip = _ipController.text.trim();
+                  final port =
+                      int.tryParse(_portController.text.trim()) ?? 8765;
+                  if (ip.isEmpty) return;
+                  Navigator.of(ctx).pop();
+                  _connectTo(ip, port);
+                },
+                child: const Text('Verbinden'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -87,7 +219,15 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                         icon: const Icon(Icons.qr_code_scanner_rounded),
                         label: const Text('QR-Code scannen'),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: const Key('manual_join_btn'),
+                        onPressed:
+                            ctrl.isConnecting ? null : _showManualJoinSheet,
+                        icon: const Icon(Icons.lan_rounded),
+                        label: const Text('Manuell beitreten'),
+                      ),
+                      const SizedBox(height: 16),
                       Card(
                         child: Padding(
                           padding: const EdgeInsets.all(16),
@@ -122,144 +262,63 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                                   ),
                                 ],
                               ),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'Alle Spieler müssen im selben WLAN sein.',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Alle Spieler müssen im selben WLAN sein.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 12),
-                            if (lobbies.isEmpty)
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 24,
-                                  horizontal: 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surfaceElevated,
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: const Column(
-                                  children: [
-                                    SizedBox(
-                                      width: 24,
-                                      height: 24,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        color: AppColors.sky,
+                              const SizedBox(height: 12),
+                              if (lobbies.isEmpty)
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 24,
+                                    horizontal: 12,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: const Column(
+                                    children: [
+                                      SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                          color: AppColors.sky,
+                                        ),
                                       ),
-                                    ),
-                                    SizedBox(height: 10),
-                                    Text(
-                                      'Suche nach offenen Lobbies...',
-                                      style: TextStyle(
-                                        color: AppColors.textSecondary,
+                                      SizedBox(height: 10),
+                                      Text(
+                                        'Suche nach offenen Lobbies...',
+                                        style: TextStyle(
+                                          color: AppColors.textSecondary,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
+                                )
+                              else
+                                Column(
+                                  children: lobbies
+                                      .map((lobby) => _LobbyTile(
+                                            lobby: lobby,
+                                            busy: ctrl.isConnecting,
+                                            onJoin: () => _connectTo(
+                                              lobby.hostIp,
+                                              lobby.port,
+                                            ),
+                                          ))
+                                      .toList(),
                                 ),
-                              )
-                            else
-                              Column(
-                                children: lobbies
-                                    .map((lobby) => _LobbyTile(
-                                          lobby: lobby,
-                                          busy: ctrl.isConnecting,
-                                          onJoin: () => _connectTo(
-                                            lobby.hostIp,
-                                            lobby.port,
-                                          ),
-                                        ))
-                                    .toList(),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Manuell per IP verbinden',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 3,
-                                  child: TextField(
-                                    controller: _ipController,
-                                    keyboardType: TextInputType.url,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Host-IP',
-                                      hintText: '192.168.1.42',
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  flex: 1,
-                                  child: TextField(
-                                    controller: _portController,
-                                    keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Port',
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                ActionChip(
-                                  label: const Text('127.0.0.1 (Lokal)'),
-                                  onPressed: () {
-                                    _ipController.text = '127.0.0.1';
-                                    _portController.text = '8765';
-                                  },
-                                ),
-                                const Spacer(),
-                                FilledButton(
-                                  onPressed: ctrl.isConnecting
-                                      ? null
-                                      : () {
-                                          final ip = _ipController.text.trim();
-                                          final port = int.tryParse(
-                                                _portController.text.trim(),
-                                              ) ??
-                                              8765;
-                                          if (ip.isEmpty) return;
-                                          _connectTo(ip, port);
-                                        },
-                                  child: ctrl.isConnecting
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      : const Text('Verbinden'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
                     ],
                   ),
                 ),

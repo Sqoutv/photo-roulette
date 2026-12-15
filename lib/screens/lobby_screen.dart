@@ -23,6 +23,7 @@ class LobbyScreen extends StatefulWidget {
 
 class _LobbyScreenState extends State<LobbyScreen> {
   bool _navigatedToGame = false;
+  bool _openingReviewSheet = false;
   String? _shownError;
 
   @override
@@ -60,6 +61,27 @@ class _LobbyScreenState extends State<LobbyScreen> {
           )
           .then((_) {
         _navigatedToGame = false;
+      });
+      return;
+    }
+
+    if (!ctrl.isHost &&
+        ctrl.needsDeckReview &&
+        !_openingReviewSheet &&
+        !_navigatedToGame &&
+        ctrl.snapshot.phase == GamePhase.lobby) {
+      _openingReviewSheet = true;
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute<void>(
+              builder: (_) => MediaPrepScreen(
+                controller: ctrl,
+                editExistingLobby: true,
+              ),
+            ),
+          )
+          .then((_) {
+        _openingReviewSheet = false;
       });
     }
   }
@@ -214,14 +236,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                   MaterialPageRoute<void>(
                                     builder: (_) => MediaPrepScreen(
                                       controller: ctrl,
-                                      isHostFlow: ctrl.isHost,
                                       editExistingLobby: true,
                                     ),
                                   ),
                                 );
                               },
                               icon: const Icon(Icons.photo_library_rounded, size: 16),
-                              label: const Text('Deck ändern'),
+                              label: Text(
+                                ctrl.selectedDeck.isEmpty
+                                    ? 'Medien wählen'
+                                    : 'Deck ändern',
+                              ),
                             ),
                           ],
                         ),
@@ -274,7 +299,57 @@ class _LobbyScreenState extends State<LobbyScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      if (ctrl.isHost)
+                      if (ctrl.selectedDeck.isEmpty && !ctrl.isUploading)
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            key: const Key('select_media_btn'),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => MediaPrepScreen(
+                                    controller: ctrl,
+                                    editExistingLobby: true,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: Icon(
+                              settings.mediaMode == MediaMode.videosOnly
+                                  ? Icons.videocam_rounded
+                                  : Icons.photo_library_rounded,
+                            ),
+                            label: Text(switch (settings.mediaMode) {
+                              MediaMode.photosOnly => 'Fotos auswählen',
+                              MediaMode.mixed => 'Fotos & Videos auswählen',
+                              MediaMode.videosOnly => 'Videos auswählen',
+                            }),
+                          ),
+                        )
+                      else if (ctrl.needsDeckReview && !ctrl.isUploading)
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            key: const Key('review_media_btn'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.amber,
+                              foregroundColor: Colors.black,
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => MediaPrepScreen(
+                                    controller: ctrl,
+                                    editExistingLobby: true,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.fact_check_rounded),
+                            label: const Text('Modus geändert – Medien prüfen'),
+                          ),
+                        )
+                      else if (ctrl.isHost)
                         SizedBox(
                           width: double.infinity,
                           child: FilledButton.icon(
@@ -419,58 +494,92 @@ class _SettingsCard extends StatelessWidget {
               incrementKey: const Key('duration_inc_btn'),
             ),
             const Divider(color: AppColors.border, height: 22),
-            Row(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.videocam_rounded,
-                  color: AppColors.sky,
-                  size: 20,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Videos erlauben',
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.perm_media_rounded,
+                      color: AppColors.sky,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Medien-Modus',
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      Text(
-                        'Der Host entscheidet, ob Videos mitspielen.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textSecondary,
+                    ),
+                    if (!isHost)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          settings.mediaMode.fullLabel,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.sky,
+                          ),
                         ),
                       ),
-                    ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Bei Wechsel werden nur unpassende Medien entfernt – Spieler prüfen danach ihre Auswahl.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
                   ),
                 ),
-                if (isHost)
-                  Switch.adaptive(
-                    key: const Key('include_videos_switch'),
-                    value: settings.includeVideos,
-                    onChanged: (v) =>
-                        onChanged(settings.copyWith(includeVideos: v)),
-                  )
-                else
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceElevated,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      settings.includeVideos ? 'Fotos & Videos' : 'Nur Fotos',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.sky,
-                      ),
+                if (isHost) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<MediaMode>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment<MediaMode>(
+                          value: MediaMode.photosOnly,
+                          label: Text(
+                            'Fotos',
+                            key: Key('mode_photos_btn'),
+                          ),
+                          icon: Icon(Icons.photo_rounded, size: 17),
+                        ),
+                        ButtonSegment<MediaMode>(
+                          value: MediaMode.mixed,
+                          label: Text(
+                            'Mix',
+                            key: Key('mode_mixed_btn'),
+                          ),
+                          icon: Icon(Icons.auto_awesome_rounded, size: 17),
+                        ),
+                        ButtonSegment<MediaMode>(
+                          value: MediaMode.videosOnly,
+                          label: Text(
+                            'Videos',
+                            key: Key('mode_videos_btn'),
+                          ),
+                          icon: Icon(Icons.videocam_rounded, size: 17),
+                        ),
+                      ],
+                      selected: {settings.mediaMode},
+                      onSelectionChanged: (selection) {
+                        if (selection.isEmpty) return;
+                        onChanged(settings.copyWith(mediaMode: selection.first));
+                      },
                     ),
                   ),
+                ],
               ],
             ),
           ],

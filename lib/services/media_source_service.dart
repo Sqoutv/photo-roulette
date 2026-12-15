@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/lobby_settings.dart';
 import '../models/media_item.dart';
 
 enum MediaPermissionResult {
@@ -54,12 +55,12 @@ abstract class MediaSourceService {
 
   Future<List<LocalMediaItem>> pickRandomDeck({
     required int count,
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   });
 
   Future<LocalMediaItem?> pickSingleReplacement({
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   });
 
@@ -93,10 +94,15 @@ class GalleryMediaSource implements MediaSourceService {
     }
   }
 
-  Future<AssetPathEntity?> _getAllAlbum({required bool includeVideos}) async {
+  Future<AssetPathEntity?> _getAllAlbum(MediaMode mediaMode) async {
+    final type = switch (mediaMode) {
+      MediaMode.photosOnly => RequestType.image,
+      MediaMode.videosOnly => RequestType.video,
+      MediaMode.mixed => RequestType.common,
+    };
     final paths = await PhotoManager.getAssetPathList(
       onlyAll: true,
-      type: includeVideos ? RequestType.common : RequestType.image,
+      type: type,
     );
     if (paths.isEmpty) return null;
     return paths.first;
@@ -105,10 +111,10 @@ class GalleryMediaSource implements MediaSourceService {
   @override
   Future<List<LocalMediaItem>> pickRandomDeck({
     required int count,
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async {
-    final album = await _getAllAlbum(includeVideos: includeVideos);
+    final album = await _getAllAlbum(mediaMode);
     if (album == null) return const [];
 
     final totalCount = await album.assetCountAsync;
@@ -118,8 +124,9 @@ class GalleryMediaSource implements MediaSourceService {
     final usedIds = Set<String>.from(excludeAssetIds);
     final triedIndices = <int>{};
     final maxAttempts = min(totalCount * 2 + 20, count * 14);
-    final maxVideosInDeck =
-        (includeVideos && count >= 4) ? max(1, (count * 0.4).floor()) : count;
+    final maxVideosInDeck = (mediaMode == MediaMode.mixed && count >= 4)
+        ? max(1, (count * 0.4).floor())
+        : count;
     var videoCount = 0;
 
     for (var attempt = 0;
@@ -137,9 +144,16 @@ class GalleryMediaSource implements MediaSourceService {
       if (entity.type != AssetType.image && entity.type != AssetType.video) {
         continue;
       }
+      final mediaType =
+          entity.type == AssetType.video ? MediaType.video : MediaType.image;
+      if (!mediaMode.accepts(mediaType)) {
+        continue;
+      }
       if (entity.type == AssetType.video) {
-        // Keep >= 60% photos when photos exist so disabling videos in lobby works smoothly.
-        if (videoCount >= maxVideosInDeck && attempt < maxAttempts - count) {
+        // Keep >= 60% photos in Mix mode so switching to Nur Fotos preserves plenty.
+        if (mediaMode == MediaMode.mixed &&
+            videoCount >= maxVideosInDeck &&
+            attempt < maxAttempts - count) {
           continue;
         }
         // Prefer videos <= 90s so a random pick doesn't pull a huge movie.
@@ -162,7 +176,7 @@ class GalleryMediaSource implements MediaSourceService {
     if (picked.length < count && excludeAssetIds.isNotEmpty) {
       final extra = await pickRandomDeck(
         count: count - picked.length,
-        includeVideos: includeVideos,
+        mediaMode: mediaMode,
         excludeAssetIds: picked.map((e) => e.assetId!).toSet(),
       );
       picked.addAll(extra);
@@ -173,12 +187,12 @@ class GalleryMediaSource implements MediaSourceService {
 
   @override
   Future<LocalMediaItem?> pickSingleReplacement({
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async {
     final result = await pickRandomDeck(
       count: 1,
-      includeVideos: includeVideos,
+      mediaMode: mediaMode,
       excludeAssetIds: excludeAssetIds,
     );
     return result.isEmpty ? null : result.first;
@@ -349,12 +363,10 @@ class DemoMediaSource implements MediaSourceService {
   @override
   Future<List<LocalMediaItem>> pickRandomDeck({
     required int count,
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async {
-    final pool = _catalog
-        .where((e) => includeVideos || e.type == MediaType.image)
-        .toList();
+    final pool = _catalog.where((e) => mediaMode.accepts(e.type)).toList();
     if (pool.isEmpty) return const [];
 
     final preferred =
@@ -367,7 +379,10 @@ class DemoMediaSource implements MediaSourceService {
       ..shuffle(_random);
 
     final selectedSpecs = <_DemoAssetSpec>[];
-    if (includeVideos && count >= 4 && photos.isNotEmpty && videos.isNotEmpty) {
+    if (mediaMode == MediaMode.mixed &&
+        count >= 4 &&
+        photos.isNotEmpty &&
+        videos.isNotEmpty) {
       final targetPhotos = max(1, (count * 0.7).ceil());
       final targetVideos = count - targetPhotos;
       for (var i = 0; i < targetPhotos; i++) {
@@ -407,12 +422,12 @@ class DemoMediaSource implements MediaSourceService {
 
   @override
   Future<LocalMediaItem?> pickSingleReplacement({
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async {
     final list = await pickRandomDeck(
       count: 1,
-      includeVideos: includeVideos,
+      mediaMode: mediaMode,
       excludeAssetIds: excludeAssetIds,
     );
     return list.isEmpty ? null : list.first;

@@ -1,11 +1,52 @@
 import 'package:flutter/foundation.dart';
 
+import 'media_item.dart';
+
+enum MediaMode {
+  photosOnly,
+  mixed,
+  videosOnly;
+
+  bool get allowsPhotos => this != MediaMode.videosOnly;
+  bool get allowsVideos => this != MediaMode.photosOnly;
+
+  bool accepts(MediaType type) =>
+      type == MediaType.image ? allowsPhotos : allowsVideos;
+
+  String get label => switch (this) {
+        MediaMode.photosOnly => 'Nur Fotos',
+        MediaMode.mixed => 'Mix',
+        MediaMode.videosOnly => 'Nur Videos',
+      };
+
+  String get fullLabel => switch (this) {
+        MediaMode.photosOnly => 'Nur Fotos',
+        MediaMode.mixed => 'Fotos & Videos (Mix)',
+        MediaMode.videosOnly => 'Nur Videos',
+      };
+
+  String toJson() => name;
+
+  static MediaMode fromJson(dynamic raw, {bool? legacyIncludeVideos}) {
+    if (raw is String) {
+      return MediaMode.values.firstWhere(
+        (m) => m.name == raw,
+        orElse: () => MediaMode.mixed,
+      );
+    }
+    if (legacyIncludeVideos != null) {
+      return legacyIncludeVideos ? MediaMode.mixed : MediaMode.photosOnly;
+    }
+    return MediaMode.mixed;
+  }
+}
+
 @immutable
 class LobbySettings {
   const LobbySettings({
     this.roundDurationSeconds = 10,
     this.totalRounds = 10,
-    this.includeVideos = true,
+    this.mediaMode = MediaMode.mixed,
   });
 
   static const int minRoundDurationSeconds = 5;
@@ -17,25 +58,30 @@ class LobbySettings {
   /// For videos longer than this, the video length becomes the round length.
   final int roundDurationSeconds;
   final int totalRounds;
-  final bool includeVideos;
+  final MediaMode mediaMode;
+
+  bool get includeVideos => mediaMode.allowsVideos;
 
   LobbySettings copyWith({
     int? roundDurationSeconds,
     int? totalRounds,
-    bool? includeVideos,
+    MediaMode? mediaMode,
   }) {
     return LobbySettings(
       roundDurationSeconds: (roundDurationSeconds ?? this.roundDurationSeconds)
           .clamp(minRoundDurationSeconds, maxRoundDurationSeconds),
       totalRounds: (totalRounds ?? this.totalRounds)
           .clamp(minTotalRounds, maxTotalRounds),
-      includeVideos: includeVideos ?? this.includeVideos,
+      mediaMode: mediaMode ?? this.mediaMode,
     );
   }
 
   /// Computes effective round length in milliseconds:
   /// For videos, videoDurationMs overrides if it is longer than the minimum round duration.
-  int effectiveRoundDurationMs({required bool isVideo, required int videoDurationMs}) {
+  int effectiveRoundDurationMs({
+    required bool isVideo,
+    required int videoDurationMs,
+  }) {
     final minMs = roundDurationSeconds * 1000;
     if (!isVideo) return minMs;
     return videoDurationMs > minMs ? videoDurationMs : minMs;
@@ -44,6 +90,7 @@ class LobbySettings {
   Map<String, dynamic> toJson() => {
         'roundDurationSeconds': roundDurationSeconds,
         'totalRounds': totalRounds,
+        'mediaMode': mediaMode.toJson(),
         'includeVideos': includeVideos,
       };
 
@@ -52,6 +99,9 @@ class LobbySettings {
             .clamp(minRoundDurationSeconds, maxRoundDurationSeconds),
         totalRounds: (json['totalRounds'] as int? ?? 10)
             .clamp(minTotalRounds, maxTotalRounds),
-        includeVideos: json['includeVideos'] as bool? ?? true,
+        mediaMode: MediaMode.fromJson(
+          json['mediaMode'],
+          legacyIncludeVideos: json['includeVideos'] as bool?,
+        ),
       );
 }

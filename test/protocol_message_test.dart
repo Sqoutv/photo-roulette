@@ -29,7 +29,15 @@ void main() {
       });
       expect(clamped.roundDurationSeconds, LobbySettings.maxRoundDurationSeconds);
       expect(clamped.totalRounds, LobbySettings.minTotalRounds);
+      expect(clamped.mediaMode, MediaMode.photosOnly);
       expect(clamped.includeVideos, isFalse);
+
+      final videosOnly = LobbySettings.fromJson(
+        const LobbySettings(mediaMode: MediaMode.videosOnly).toJson(),
+      );
+      expect(videosOnly.mediaMode, MediaMode.videosOnly);
+      expect(videosOnly.mediaMode.allowsPhotos, isFalse);
+      expect(videosOnly.mediaMode.allowsVideos, isTrue);
     });
 
     test('DiscoveredLobby beacon round-trip works', () {

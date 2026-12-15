@@ -303,6 +303,8 @@ class GameClient {
             settings: LobbySettings.fromJson(
               Map<String, dynamic>.from(p['settings'] as Map? ?? const {}),
             ),
+            mediaModeRevision:
+                p['mediaModeRevision'] as int? ?? _state.mediaModeRevision,
             players: (p['players'] as List<dynamic>? ?? const [])
                 .map((e) => Player.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList(),

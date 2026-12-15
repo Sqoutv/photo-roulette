@@ -68,7 +68,7 @@ void main() {
       );
       await _pumpFor(tester, const Duration(milliseconds: 800));
 
-      // 1. HomeScreen: Enter player name and create lobby
+      // 1. HomeScreen: Enter player name and create host lobby directly
       expect(find.text('Photo Roulette'), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('player_name_field')),
@@ -77,7 +77,29 @@ void main() {
       await _pumpFor(tester, const Duration(milliseconds: 400));
       await _tapVisible(tester, find.byKey(const Key('create_lobby_btn')));
 
-      // 2. MediaPrepScreen: Wait for 10 random demo photos & videos
+      await _waitForCondition(
+        tester,
+        () =>
+            find.text('Spielregeln').evaluate().isNotEmpty &&
+            controller.isConnected &&
+            controller.snapshot.players.isNotEmpty,
+      );
+      await _pumpFor(tester, const Duration(milliseconds: 500));
+
+      // 2. LobbyScreen: Adjust round count down to 3 and round length to 7s
+      while (controller.snapshot.settings.totalRounds > 3) {
+        await _tapVisible(tester, find.byKey(const Key('rounds_dec_btn')));
+        await _pumpFor(tester, const Duration(milliseconds: 120));
+      }
+      while (controller.snapshot.settings.roundDurationSeconds > 7) {
+        await _tapVisible(tester, find.byKey(const Key('duration_dec_btn')));
+        await _pumpFor(tester, const Duration(milliseconds: 120));
+      }
+      expect(controller.snapshot.settings.totalRounds, 3);
+      expect(controller.snapshot.settings.roundDurationSeconds, 7);
+
+      // 3. Open MediaPrepScreen from LobbyScreen, reroll single & all, then confirm upload
+      await _tapVisible(tester, find.byKey(const Key('select_media_btn')));
       await _waitForCondition(
         tester,
         () =>
@@ -106,29 +128,38 @@ void main() {
       );
       await _pumpFor(tester, const Duration(milliseconds: 700));
 
-      // Create & join host lobby (uploads all 10 media files to local HostServer)
+      // Confirm selection & return to LobbyScreen
       await _tapVisible(tester, find.byKey(const Key('continue_media_btn')));
       await _waitForCondition(
         tester,
         () =>
             find.text('Spielregeln').evaluate().isNotEmpty &&
-            controller.isConnected &&
-            !controller.isUploading &&
-            controller.snapshot.players.isNotEmpty,
+            !controller.isUploading,
       );
-      await _pumpFor(tester, const Duration(milliseconds: 700));
+      await _pumpFor(tester, const Duration(milliseconds: 600));
 
-      // 3. LobbyScreen: Adjust round count down to 3 and round length to 7s
-      while (controller.snapshot.settings.totalRounds > 3) {
-        await _tapVisible(tester, find.byKey(const Key('rounds_dec_btn')));
-        await _pumpFor(tester, const Duration(milliseconds: 120));
-      }
-      while (controller.snapshot.settings.roundDurationSeconds > 7) {
-        await _tapVisible(tester, find.byKey(const Key('duration_dec_btn')));
-        await _pumpFor(tester, const Duration(milliseconds: 120));
-      }
-      expect(controller.snapshot.settings.totalRounds, 3);
-      expect(controller.snapshot.settings.roundDurationSeconds, 7);
+      // Verify mode switch keeps compatible media and requires review
+      await _tapVisible(tester, find.byKey(const Key('mode_photos_btn')));
+      await _waitForCondition(
+        tester,
+        () => find.byKey(const Key('review_media_btn')).evaluate().isNotEmpty,
+      );
+      await _tapVisible(tester, find.byKey(const Key('review_media_btn')));
+      await _waitForCondition(
+        tester,
+        () =>
+            find.text('Deine Zufallsauswahl').evaluate().isNotEmpty &&
+            controller.selectedDeck.every((m) => !m.isVideo),
+      );
+      await _tapVisible(tester, find.byKey(const Key('continue_media_btn')));
+      await _waitForCondition(
+        tester,
+        () =>
+            find.text('Spielregeln').evaluate().isNotEmpty &&
+            !controller.isUploading &&
+            !controller.needsDeckReview,
+      );
+      await _pumpFor(tester, const Duration(milliseconds: 400));
 
       // Add a Test Bot so solo play runs live
       await _tapVisible(tester, find.byKey(const Key('add_bot_btn')));

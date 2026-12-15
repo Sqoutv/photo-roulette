@@ -53,6 +53,7 @@ class HostServer {
 
   GamePhase _phase = GamePhase.lobby;
   LobbySettings _settings = const LobbySettings();
+  int _mediaModeRevision = 0;
   final List<Player> _players = [];
   final Map<String, _ClientConnection> _connectionsByPlayerId = {};
   final Set<_ClientConnection> _allConnections = {};
@@ -433,7 +434,19 @@ class HostServer {
         break;
       case MessageTypes.updateSettings:
         if (conn.playerId == _hostPlayerId && _phase == GamePhase.lobby) {
+          final previousMode = _settings.mediaMode;
           _settings = LobbySettings.fromJson(payload);
+          if (_settings.mediaMode != previousMode) {
+            _mediaModeRevision++;
+            _purgeIncompatibleMedia(_settings.mediaMode);
+            for (var i = 0; i < _players.length; i++) {
+              final p = _players[i];
+              if (!p.isBot) {
+                _players[i] = p.copyWith(isReady: false);
+              }
+            }
+            _recomputePlayerUploadCounts();
+          }
           _broadcastLobbyState();
         }
         break;
@@ -628,10 +641,17 @@ class HostServer {
     }
 
     final eligibleMedia = _mediaById.values
-        .where((m) => _settings.includeVideos || m.type == MediaType.image)
+        .where((m) => _settings.mediaMode.accepts(m.type))
         .toList();
 
     if (eligibleMedia.isEmpty) {
+      final modeErr = switch (_settings.mediaMode) {
+        MediaMode.photosOnly =>
+          'Keine Fotos im Pool – bitte Fotos im Deck auswählen oder Modus wechseln.',
+        MediaMode.videosOnly =>
+          'Keine Videos im Pool – bitte Videos im Deck auswählen oder Modus wechseln.',
+        MediaMode.mixed => 'Noch keine Fotos oder Videos hochgeladen.',
+      };
       _sendTo(
         hostConn,
         ProtocolMessage(
@@ -639,7 +659,7 @@ class HostServer {
           payload: {
             'message': _mediaById.isEmpty
                 ? 'Noch keine Fotos oder Videos hochgeladen.'
-                : 'Keine Fotos im Pool – aktiviere "Videos erlauben" oder wähle Fotos im Deck.',
+                : modeErr,
           },
         ),
       );
@@ -659,11 +679,23 @@ class HostServer {
     _prepareCurrentRound();
   }
 
+  void _purgeIncompatibleMedia(MediaMode mode) {
+    final toRemove =
+        _mediaById.values.where((m) => !mode.accepts(m.type)).toList();
+    for (final meta in toRemove) {
+      _mediaById.remove(meta.mediaId);
+      try {
+        final f = File(meta.filePath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+  }
+
   /// Interleaves uploaded media fairly across owners, prioritizing unique items.
   List<RemoteMediaMeta> _buildBalancedDeck(int desiredRounds) {
     final byOwner = <String, List<RemoteMediaMeta>>{};
     for (final meta in _mediaById.values) {
-      if (!_settings.includeVideos && meta.type == MediaType.video) continue;
+      if (!_settings.mediaMode.accepts(meta.type)) continue;
       byOwner.putIfAbsent(meta.ownerPlayerId, () => []).add(meta);
     }
 
@@ -1001,6 +1033,7 @@ class HostServer {
           'hostIp': _hostIp,
           'hostPort': _port,
           'settings': _settings.toJson(),
+          'mediaModeRevision': _mediaModeRevision,
           'players': _players.map((p) => p.toJson()).toList(),
           'serverNowMs': _nowMs(),
         },

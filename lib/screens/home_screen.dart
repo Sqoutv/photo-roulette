@@ -4,7 +4,8 @@ import '../services/game_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/player_avatar.dart';
 import '../widgets/scoring_info_sheet.dart';
-import 'media_prep_screen.dart';
+import 'join_lobby_screen.dart';
+import 'lobby_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller});
@@ -30,21 +31,41 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _openFlow({required bool isHostFlow}) {
+  bool _validateName() {
     final trimmed = _nameController.text.trim();
     if (trimmed.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Bitte gib zuerst deinen Spielernamen ein.')),
       );
-      return;
+      return false;
     }
     widget.controller.updateProfile(name: trimmed);
+    return true;
+  }
+
+  Future<void> _createHostLobby() async {
+    if (!_validateName()) return;
+    final ctrl = widget.controller;
+    final ok = await ctrl.createAndJoinHostLobby();
+    if (!mounted) return;
+    if (ok) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LobbyScreen(controller: ctrl),
+        ),
+      );
+    } else if (ctrl.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ctrl.lastError!)),
+      );
+    }
+  }
+
+  void _openJoinLobby() {
+    if (!_validateName()) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MediaPrepScreen(
-          controller: widget.controller,
-          isHostFlow: isHostFlow,
-        ),
+        builder: (_) => JoinLobbyScreen(controller: widget.controller),
       ),
     );
   }
@@ -249,20 +270,29 @@ class _HomeScreenState extends State<HomeScreen> {
                             const SizedBox(height: 22),
                             FilledButton.icon(
                               key: const Key('create_lobby_btn'),
-                              onPressed: () => _openFlow(isHostFlow: true),
-                              icon: const Icon(Icons.celebration_rounded),
+                              onPressed: ctrl.isConnecting ? null : _createHostLobby,
+                              icon: ctrl.isConnecting
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.celebration_rounded),
                               label: const Text('Lobby erstellen (Host)'),
                             ),
                             const SizedBox(height: 12),
                             OutlinedButton.icon(
                               key: const Key('join_lobby_btn'),
-                              onPressed: () => _openFlow(isHostFlow: false),
+                              onPressed: ctrl.isConnecting ? null : _openJoinLobby,
                               icon: const Icon(Icons.group_add_rounded),
                               label: const Text('Lobby beitreten'),
                             ),
                             const SizedBox(height: 16),
                             const Text(
-                              'Im nächsten Schritt wählt die App zufällige Fotos & Videos aus deiner Galerie. Du kannst einzelne oder alle vorab neu würfeln.',
+                              'Fotos & Videos wählst du direkt beim Beitritt zur Lobby – passend dazu, ob der Host Videos erlaubt.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12.5,

@@ -21,14 +21,14 @@ class _TestFileMediaSource implements MediaSourceService {
   @override
   Future<List<LocalMediaItem>> pickRandomDeck({
     required int count,
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async =>
-      itemsById.values.take(count).toList();
+      itemsById.values.where((e) => mediaMode.accepts(e.type)).take(count).toList();
 
   @override
   Future<LocalMediaItem?> pickSingleReplacement({
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async =>
       null;
@@ -52,12 +52,13 @@ class _TestFileMediaSource implements MediaSourceService {
 
 Future<void> _waitUntil(
   bool Function() predicate, {
+  String label = '',
   Duration timeout = const Duration(seconds: 6),
 }) async {
   final deadline = DateTime.now().add(timeout);
   while (!predicate()) {
     if (DateTime.now().isAfter(deadline)) {
-      throw TimeoutException('Condition not met within $timeout');
+      throw TimeoutException('Condition [$label] not met within $timeout');
     }
     await Future<void>.delayed(const Duration(milliseconds: 25));
   }
@@ -208,12 +209,12 @@ void main() {
       expect(parsedHealthLobby!.lobbyName, 'Test Lobby');
       healthHttp.close(force: true);
 
-      // Host configures 3 rounds with minimum round duration 6s
+      // Host configures 3 rounds with minimum round duration 6s in mixed mode
       c1.updateSettings(
         const LobbySettings(
           totalRounds: 3,
           roundDurationSeconds: 6,
-          includeVideos: true,
+          mediaMode: MediaMode.mixed,
         ),
       );
       await _waitUntil(() => c2.state.settings.totalRounds == 3);
@@ -285,17 +286,35 @@ void main() {
       final guest2 = c1.state.players.firstWhere((p) => p.id == 'guest_2');
       expect(guest2.totalScore, greaterThanOrEqualTo(1000));
 
-      // Return to lobby and verify Host includeVideos=false strictly excludes videos
+      // Return to lobby and verify Host MediaMode.photosOnly purges uploaded videos
+      // while keeping uploaded photos, resets human isReady, and bumps revision.
       c1.returnToLobby();
       await _waitUntil(() => c1.state.phase == GamePhase.lobby);
+      c2.setReady(isReady: true);
+      await _waitUntil(
+        () => c1.state.players.firstWhere((p) => p.id == 'guest_2').isReady,
+      );
+
+      final revBeforeSwitch = c1.state.mediaModeRevision;
       c1.updateSettings(
         const LobbySettings(
           totalRounds: 3,
           roundDurationSeconds: 5,
-          includeVideos: false,
+          mediaMode: MediaMode.photosOnly,
         ),
       );
-      await _waitUntil(() => c2.state.settings.includeVideos == false);
+      await _waitUntil(
+        () =>
+            c2.state.settings.mediaMode == MediaMode.photosOnly &&
+            c2.state.mediaModeRevision > revBeforeSwitch,
+      );
+      // Human ready was reset on mode switch, and only the 1 photo remains on server
+      expect(
+        c1.state.players.firstWhere((p) => p.id == 'guest_2').isReady,
+        isFalse,
+      );
+      expect(server.totalUploadedMediaCount, 1);
+
       c1.startGame();
 
       for (var r = 0; r < 3; r++) {
@@ -303,6 +322,7 @@ void main() {
           () =>
               c1.state.phase == GamePhase.roundActive &&
               c1.state.activeRound?.roundIndex == r,
+          label: 'photosOnly roundActive r=$r (phase=${c1.state.phase}, idx=${c1.state.activeRound?.roundIndex})',
         );
         expect(c1.state.activeRound!.mediaType, MediaType.image);
         c1.castVote(roundIndex: r, targetPlayerId: 'host_1');
@@ -312,10 +332,60 @@ void main() {
           () =>
               c1.state.phase == GamePhase.roundReveal &&
               c1.state.lastRoundSummary?.roundIndex == r,
+          label: 'photosOnly roundReveal r=$r (phase=${c1.state.phase})',
         );
         c1.nextRound();
       }
-      await _waitUntil(() => c1.state.phase == GamePhase.gameOver);
+      await _waitUntil(
+        () => c1.state.phase == GamePhase.gameOver,
+        label: 'photosOnly gameOver (phase=${c1.state.phase})',
+      );
+
+      // Re-upload videos and verify MediaMode.videosOnly plays strictly videos!
+      c1.returnToLobby();
+      await _waitUntil(
+        () => c1.state.phase == GamePhase.lobby,
+        label: 'returnToLobby 2 (phase=${c1.state.phase})',
+      );
+      await c2.uploadMediaList(items: [item2], source: source);
+      await c3.uploadMediaList(items: [item3], source: source);
+      c1.updateSettings(
+        const LobbySettings(
+          totalRounds: 3,
+          roundDurationSeconds: 5,
+          mediaMode: MediaMode.videosOnly,
+        ),
+      );
+      await _waitUntil(
+        () => c2.state.settings.mediaMode == MediaMode.videosOnly,
+        label: 'videosOnly settings (mode=${c2.state.settings.mediaMode})',
+      );
+      expect(server.totalUploadedMediaCount, 2);
+
+      c1.startGame();
+      for (var r = 0; r < 3; r++) {
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundActive &&
+              c1.state.activeRound?.roundIndex == r,
+          label: 'videosOnly roundActive r=$r (phase=${c1.state.phase}, idx=${c1.state.activeRound?.roundIndex})',
+        );
+        expect(c1.state.activeRound!.mediaType, MediaType.video);
+        c1.castVote(roundIndex: r, targetPlayerId: 'guest_2');
+        c2.castVote(roundIndex: r, targetPlayerId: 'guest_2');
+        c3.castVote(roundIndex: r, targetPlayerId: 'guest_2');
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundReveal &&
+              c1.state.lastRoundSummary?.roundIndex == r,
+          label: 'videosOnly roundReveal r=$r (phase=${c1.state.phase})',
+        );
+        c1.nextRound();
+      }
+      await _waitUntil(
+        () => c1.state.phase == GamePhase.gameOver,
+        label: 'videosOnly gameOver (phase=${c1.state.phase})',
+      );
     },
   );
 }

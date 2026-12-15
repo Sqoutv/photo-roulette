@@ -7,10 +7,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Requests all required runtime permissions once on first app launch:
-/// 1. Photos & Videos gallery access
-/// 2. Camera access (for QR code scanning)
-/// 3. iOS Local Network permission prompt (triggered via Bonjour/UDP probe)
+/// Requests gallery + local network permissions once on first app launch.
+/// Camera permission is intentionally requested only when opening the QR scanner.
 class StartupPermissionsService {
   static const String _prefsKey = 'pr_first_launch_permissions_v1';
   static bool _inFlight = false;
@@ -34,16 +32,7 @@ class StartupPermissionsService {
         debugPrint('Foto-Berechtigung beim Start: $e');
       }
 
-      // 2. Camera permission (iOS / Android)
-      if (Platform.isIOS || Platform.isAndroid) {
-        try {
-          await Permission.camera.request();
-        } catch (e) {
-          debugPrint('Kamera-Berechtigung beim Start: $e');
-        }
-      }
-
-      // 3. Local Network prompt (iOS triggers system prompt when browsing mDNS/UDP)
+      // 2. Local Network prompt (iOS triggers system prompt when browsing mDNS/UDP)
       await _triggerLocalNetworkPrompt();
 
       await prefs.setBool(_prefsKey, true);
@@ -51,6 +40,19 @@ class StartupPermissionsService {
       debugPrint('StartupPermissionsService Fehler: $e');
     } finally {
       _inFlight = false;
+    }
+  }
+
+  /// Requests camera permission only when the user actually wants to scan a QR code.
+  static Future<bool> requestCameraPermission() async {
+    if (kIsWeb) return false;
+    if (!Platform.isIOS && !Platform.isAndroid) return true;
+    try {
+      final status = await Permission.camera.request();
+      return status.isGranted || status.isLimited;
+    } catch (e) {
+      debugPrint('Kamera-Berechtigung Fehler: $e');
+      return false;
     }
   }
 

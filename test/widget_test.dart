@@ -12,9 +12,11 @@ import 'package:photo_roulette/screens/join_lobby_screen.dart';
 import 'package:photo_roulette/services/game_controller.dart';
 import 'package:photo_roulette/services/media_source_service.dart';
 import 'package:photo_roulette/widgets/scoring_info_sheet.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeMediaSource implements MediaSourceService {
   int _counter = 0;
+  MediaMode? lastMediaMode;
 
   static final Uint8List _png1x1 = Uint8List.fromList([
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -28,12 +30,12 @@ class _FakeMediaSource implements MediaSourceService {
     0x42, 0x60, 0x82,
   ]);
 
-  LocalMediaItem _makeItem() {
+  LocalMediaItem _makeItem({MediaType type = MediaType.image}) {
     _counter++;
     return LocalMediaItem(
       id: 'fake_$_counter',
-      type: MediaType.image,
-      durationMs: 0,
+      type: type,
+      durationMs: type == MediaType.video ? 4000 : 0,
       thumbnailBytes: _png1x1,
       assetId: 'asset_$_counter',
     );
@@ -42,17 +44,32 @@ class _FakeMediaSource implements MediaSourceService {
   @override
   Future<List<LocalMediaItem>> pickRandomDeck({
     required int count,
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
-  }) async =>
-      List.generate(count, (_) => _makeItem());
+  }) async {
+    lastMediaMode = mediaMode;
+    return List.generate(
+      count,
+      (i) => _makeItem(
+        type: mediaMode == MediaMode.videosOnly
+            ? MediaType.video
+            : (mediaMode == MediaMode.mixed && i == 0
+                ? MediaType.video
+                : MediaType.image),
+      ),
+    );
+  }
 
   @override
   Future<LocalMediaItem?> pickSingleReplacement({
-    required bool includeVideos,
+    required MediaMode mediaMode,
     Set<String> excludeAssetIds = const {},
   }) async =>
-      _makeItem();
+      _makeItem(
+        type: mediaMode == MediaMode.videosOnly
+            ? MediaType.video
+            : MediaType.image,
+      );
 
   @override
   Future<PreparedMediaPayload> prepareUploadPayload(LocalMediaItem item) async =>
@@ -107,7 +124,15 @@ class _TestGameController extends GameController {
 
   @override
   void updateHostSettings(LobbySettings settings) {
-    setTestState(snapshot: snapshot.copyWith(settings: settings));
+    final modeChanged = settings.mediaMode != snapshot.settings.mediaMode;
+    setTestState(
+      snapshot: snapshot.copyWith(
+        settings: settings,
+        mediaModeRevision: modeChanged
+            ? snapshot.mediaModeRevision + 1
+            : snapshot.mediaModeRevision,
+      ),
+    );
   }
 
   @override
@@ -231,6 +256,8 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  SharedPreferences.setMockInitialValues({});
+
   testWidgets(
     'Full UI flow: profile -> media prep reroll single/all -> host lobby settings -> voting & vote change -> reveal',
     (WidgetTester tester) async {
@@ -260,7 +287,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // HomeScreen: enter name & open media prep
+      // HomeScreen: enter name & open host LobbyScreen directly
       expect(find.text('Photo Roulette'), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('player_name_field')),
@@ -269,8 +296,23 @@ void main() {
       await _tapVisible(tester, find.byKey(const Key('create_lobby_btn')));
       await tester.pumpAndSettle();
 
-      // MediaPrepScreen: 10 random cards loaded
+      // LobbyScreen: Host adjusts round count, duration & selects Nur Fotos BEFORE selecting media
+      expect(find.text('Spielregeln'), findsOneWidget);
+      expect(controller.snapshot.settings.totalRounds, 10);
+
+      await _tapVisible(tester, find.byKey(const Key('rounds_inc_btn')));
+      await _tapVisible(tester, find.byKey(const Key('duration_inc_btn')));
+      await _tapVisible(tester, find.byKey(const Key('mode_photos_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.settings.totalRounds, 11);
+      expect(controller.snapshot.settings.roundDurationSeconds, 11);
+      expect(controller.snapshot.settings.mediaMode, MediaMode.photosOnly);
+
+      // Select media from Lobby -> MediaPrepScreen loads photos only!
+      await _tapVisible(tester, find.byKey(const Key('select_media_btn')));
+      await tester.pumpAndSettle();
       expect(find.text('Deine Zufallsauswahl'), findsOneWidget);
+      expect(fakeSource.lastMediaMode, MediaMode.photosOnly);
       expect(controller.selectedDeck.length, 10);
       final firstIdBefore = controller.selectedDeck.first.id;
       final secondIdBefore = controller.selectedDeck[1].id;
@@ -288,21 +330,27 @@ void main() {
       final idsAfterAll = controller.selectedDeck.map((e) => e.id).toSet();
       expect(idsAfterAll.intersection(idsBeforeAll), isEmpty);
 
-      // Continue to LobbyScreen
+      // Confirm media & return to LobbyScreen
+      final confirmedPhotoIds = controller.selectedDeck.map((e) => e.id).toSet();
       await tester.tap(find.byKey(const Key('continue_media_btn')));
       await tester.pumpAndSettle();
-
       expect(find.text('Spielregeln'), findsOneWidget);
-      expect(controller.snapshot.settings.totalRounds, 10);
 
-      // Host adjusts round count, round duration & includeVideos toggle
-      await _tapVisible(tester, find.byKey(const Key('rounds_inc_btn')));
-      await _tapVisible(tester, find.byKey(const Key('duration_inc_btn')));
-      await _tapVisible(tester, find.byKey(const Key('include_videos_switch')));
+      // Host switches mode to Mix -> existing photos are preserved and review button appears!
+      await _tapVisible(tester, find.byKey(const Key('mode_mixed_btn')));
       await tester.pumpAndSettle();
-      expect(controller.snapshot.settings.totalRounds, 11);
-      expect(controller.snapshot.settings.roundDurationSeconds, 11);
-      expect(controller.snapshot.settings.includeVideos, isFalse);
+      expect(controller.snapshot.settings.mediaMode, MediaMode.mixed);
+      expect(controller.needsDeckReview, isTrue);
+      expect(controller.selectedDeck.map((e) => e.id).toSet(), confirmedPhotoIds);
+      expect(find.byKey(const Key('review_media_btn')), findsOneWidget);
+
+      // Review & confirm deck
+      await _tapVisible(tester, find.byKey(const Key('review_media_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('mode_change_notice_banner')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('continue_media_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.needsDeckReview, isFalse);
 
       // Add a test bot & start game
       await _tapVisible(tester, find.byKey(const Key('add_bot_btn')));
@@ -377,7 +425,7 @@ void main() {
     expect(find.text('Faire Punkteformel'), findsNothing);
   });
 
-  testWidgets('JoinLobbyScreen exposes QR scanner and manual refresh buttons',
+  testWidgets('JoinLobbyScreen exposes QR scanner, manual join button + sheet, and refresh button',
       (WidgetTester tester) async {
     final fakeSource = _FakeMediaSource();
     final ctrl = _TestGameController(
@@ -392,7 +440,16 @@ void main() {
     );
     await tester.pump();
     expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
+    expect(find.byKey(const Key('manual_join_btn')), findsOneWidget);
     expect(find.byKey(const Key('refresh_discovery_btn')), findsOneWidget);
+    // Manual IP form is hidden until the user taps the manual join button
+    expect(find.byKey(const Key('manual_ip_field')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('manual_join_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const Key('manual_ip_field')), findsOneWidget);
+    expect(find.byKey(const Key('manual_connect_submit_btn')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

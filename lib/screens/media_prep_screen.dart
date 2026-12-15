@@ -1,22 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../models/game_state.dart';
+import '../models/lobby_settings.dart';
 import '../models/media_item.dart';
 import '../services/game_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/video_stage.dart';
-import 'join_lobby_screen.dart';
+import 'game_screen.dart';
 import 'lobby_screen.dart';
 
 class MediaPrepScreen extends StatefulWidget {
   const MediaPrepScreen({
     super.key,
     required this.controller,
-    required this.isHostFlow,
+    this.isPostJoinFlow = false,
     this.editExistingLobby = false,
   });
 
   final GameController controller;
-  final bool isHostFlow;
+  final bool isPostJoinFlow;
   final bool editExistingLobby;
 
   @override
@@ -24,24 +28,46 @@ class MediaPrepScreen extends StatefulWidget {
 }
 
 class _MediaPrepScreenState extends State<MediaPrepScreen> {
+  bool _navigatedToGame = false;
+  late MediaMode _lastHostMediaMode;
+
   @override
   void initState() {
     super.initState();
+    _lastHostMediaMode = widget.controller.snapshot.settings.mediaMode;
+    widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final ctrl = widget.controller;
-      if (widget.editExistingLobby) {
-        final hostAllowsVideos = ctrl.snapshot.settings.includeVideos;
-        if (ctrl.includeVideos != hostAllowsVideos) {
-          ctrl.toggleIncludeVideos(hostAllowsVideos);
-          return;
-        }
-      } else if (!ctrl.includeVideos) {
-        ctrl.toggleIncludeVideos(true);
-        return;
+      if (mounted) {
+        widget.controller.prepareDeckForLobby();
       }
-      ctrl.loadRandomDeck();
     });
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final ctrl = widget.controller;
+    final hostMode = ctrl.snapshot.settings.mediaMode;
+    if (hostMode != _lastHostMediaMode) {
+      _lastHostMediaMode = hostMode;
+      unawaited(ctrl.reconcileDeckForMode(hostMode, markForReview: true));
+    }
+
+    if (widget.isPostJoinFlow &&
+        ctrl.snapshot.phase != GamePhase.lobby &&
+        !_navigatedToGame) {
+      _navigatedToGame = true;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => GameScreen(controller: ctrl),
+        ),
+      );
+    }
   }
 
   Future<void> _onContinue() async {
@@ -55,32 +81,16 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
       return;
     }
 
-    if (widget.editExistingLobby) {
-      await ctrl.uploadSelectedDeck();
-      if (mounted) Navigator.of(context).pop();
-      return;
-    }
-
-    if (widget.isHostFlow) {
-      final ok = await ctrl.createAndJoinHostLobby();
-      if (!mounted) return;
-      if (ok) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => LobbyScreen(controller: ctrl),
-          ),
-        );
-      } else if (ctrl.lastError != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ctrl.lastError!)),
-        );
-      }
-    } else {
+    ctrl.markDeckReviewed();
+    unawaited(ctrl.uploadSelectedDeck());
+    if (widget.isPostJoinFlow) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => JoinLobbyScreen(controller: ctrl),
+          builder: (_) => LobbyScreen(controller: ctrl),
         ),
       );
+    } else {
+      Navigator.of(context).pop();
     }
   }
 
@@ -172,62 +182,107 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
         final width = MediaQuery.sizeOf(context).width;
         final cols = width > 560 ? 3 : 2;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Deine Zufallsauswahl'),
-            actions: [
-              if (ctrl.usingDemoMedia)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ActionChip(
-                    label: const Text('Demo aktiv'),
-                    avatar: const Icon(Icons.science_rounded, size: 16),
-                    onPressed: () => ctrl.useGalleryMediaDeck(),
+        return PopScope(
+          canPop: !widget.isPostJoinFlow,
+          onPopInvokedWithResult: (didPop, _) async {
+            if (!didPop && widget.isPostJoinFlow) {
+              await ctrl.leaveLobby();
+              if (context.mounted) Navigator.of(context).pop();
+            }
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('Deine Zufallsauswahl'),
+              actions: [
+                if (ctrl.usingDemoMedia)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      label: const Text('Demo aktiv'),
+                      avatar: const Icon(Icons.science_rounded, size: 16),
+                      onPressed: () => ctrl.useGalleryMediaDeck(),
+                    ),
                   ),
-                ),
-            ],
-          ),
-          body: AppBackdrop(
-            child: SafeArea(
-              child: ResponsiveContainer(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.videocam_rounded,
-                            color: AppColors.sky,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              widget.editExistingLobby
-                                  ? (ctrl.snapshot.settings.includeVideos
-                                      ? 'Host-Regel: Fotos & Videos sind erlaubt'
-                                      : 'Host-Regel: Nur Fotos in dieser Lobby')
-                                  : 'Zufällige Fotos & Videos – der Lobby-Host entscheidet, ob Videos mitspielen.',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.textSecondary,
+              ],
+            ),
+            body: AppBackdrop(
+              child: SafeArea(
+                child: ResponsiveContainer(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              switch (ctrl.snapshot.settings.mediaMode) {
+                                MediaMode.photosOnly => Icons.photo_rounded,
+                                MediaMode.mixed => Icons.auto_awesome_rounded,
+                                MediaMode.videosOnly => Icons.videocam_rounded,
+                              },
+                              color: AppColors.sky,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Host-Regel: ${ctrl.snapshot.settings.mediaMode.fullLabel}',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textSecondary,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
+                      if (ctrl.modeChangeNotice != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          key: const Key('mode_change_notice_banner'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.amber.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: AppColors.amber.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.info_outline_rounded,
+                                color: AppColors.amber,
+                                size: 19,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  ctrl.modeChangeNotice!,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     const SizedBox(height: 12),
                     Expanded(
                       child: _buildBody(context, ctrl, cols),
@@ -264,11 +319,9 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
                                   )
                                 : const Icon(Icons.arrow_forward_rounded),
                             label: Text(
-                              widget.editExistingLobby
-                                  ? 'Übernehmen'
-                                  : (widget.isHostFlow
-                                      ? 'Lobby erstellen'
-                                      : 'Lobby suchen'),
+                              widget.isPostJoinFlow
+                                  ? 'In Lobby übernehmen'
+                                  : 'Übernehmen',
                             ),
                           ),
                         ),
@@ -279,6 +332,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
               ),
             ),
           ),
+        ),
         );
       },
     );

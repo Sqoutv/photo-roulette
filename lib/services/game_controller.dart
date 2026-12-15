@@ -34,14 +34,31 @@ class GameController extends ChangeNotifier {
         _demoSource = demoSource ?? DemoMediaSource(),
         _client = gameClient ?? GameClient(),
         _discovery = discoveryService ?? LanDiscoveryService() {
-    _stateSub = _client.stateStream.listen((snapshot) {
-      _snapshot = snapshot;
-      notifyListeners();
-    });
+    _stateSub = _client.stateStream.listen(_handleIncomingSnapshot);
     _errorSub = _client.errorStream.listen((err) {
       _lastError = err;
       notifyListeners();
     });
+  }
+
+  void _handleIncomingSnapshot(GameStateSnapshot snapshot) {
+    _snapshot = snapshot;
+    if (snapshot.phase == GamePhase.lobby &&
+        snapshot.mediaModeRevision > _lastKnownModeRevision) {
+      _lastKnownModeRevision = snapshot.mediaModeRevision;
+      if (_selectedDeck.isNotEmpty) {
+        _needsDeckReview = true;
+        unawaited(
+          reconcileDeckForMode(
+            snapshot.settings.mediaMode,
+            markForReview: true,
+          ),
+        );
+      } else {
+        _deckMediaMode = snapshot.settings.mediaMode;
+      }
+    }
+    notifyListeners();
   }
 
   static const int defaultDeckCount = 10;
@@ -89,11 +106,15 @@ class GameController extends ChangeNotifier {
 
   // Media deck before / outside round
   bool _usingDemoMedia = false;
-  bool _includeVideos = true;
+  MediaMode _deckMediaMode = MediaMode.mixed;
   MediaDeckStatus _deckStatus = MediaDeckStatus.idle;
   MediaPermissionResult _permissionResult = MediaPermissionResult.authorized;
   List<LocalMediaItem> _selectedDeck = [];
   String? _deckMessage;
+  String? _modeChangeNotice;
+  bool _needsDeckReview = false;
+  int _lastKnownModeRevision = 0;
+  int _reconcileToken = 0;
   final Set<int> _rerollingIndices = {};
 
   // Lobby & network state
@@ -114,11 +135,14 @@ class GameController extends ChangeNotifier {
   bool get hasValidProfile => _playerName.trim().isNotEmpty;
 
   bool get usingDemoMedia => _usingDemoMedia;
-  bool get includeVideos => _includeVideos;
+  MediaMode get deckMediaMode => _deckMediaMode;
+  bool get includeVideos => _deckMediaMode.allowsVideos;
   MediaDeckStatus get deckStatus => _deckStatus;
   MediaPermissionResult get permissionResult => _permissionResult;
   List<LocalMediaItem> get selectedDeck => List.unmodifiable(_selectedDeck);
   String? get deckMessage => _deckMessage;
+  String? get modeChangeNotice => _modeChangeNotice;
+  bool get needsDeckReview => _needsDeckReview;
   bool isRerollingIndex(int index) => _rerollingIndices.contains(index);
 
   bool get isHost => _isHost;
@@ -155,7 +179,6 @@ class GameController extends ChangeNotifier {
       _playerName = prefs.getString('pr_player_name') ?? '';
       _playerEmoji = prefs.getString('pr_player_emoji') ?? '📸';
       _playerColorValue = prefs.getInt('pr_player_color') ?? 0xFFFF4D6D;
-      _includeVideos = prefs.getBool('pr_include_videos') ?? true;
     } catch (_) {
       // SharedPreferences unavailable in headless unit tests.
     }
@@ -185,15 +208,9 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> toggleIncludeVideos(bool value) async {
-    if (_includeVideos == value) return;
-    _includeVideos = value;
-    notifyListeners();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('pr_include_videos', value);
-    } catch (_) {}
-    await loadRandomDeck(forceReload: true);
+  Future<void> setDeckMediaMode(MediaMode mode) async {
+    if (_deckMediaMode == mode) return;
+    await reconcileDeckForMode(mode, markForReview: false);
   }
 
   Future<void> useDemoMediaDeck() async {
@@ -211,7 +228,9 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> loadRandomDeck({bool forceReload = false}) async {
-    if (!forceReload && _selectedDeck.isNotEmpty && _deckStatus == MediaDeckStatus.ready) {
+    if (!forceReload &&
+        _selectedDeck.isNotEmpty &&
+        _deckStatus == MediaDeckStatus.ready) {
       return;
     }
 
@@ -233,14 +252,20 @@ class GameController extends ChangeNotifier {
 
       final picked = await _activeMediaSource.pickRandomDeck(
         count: defaultDeckCount,
-        includeVideos: _includeVideos,
+        mediaMode: _deckMediaMode,
       );
 
       if (picked.isEmpty) {
         _selectedDeck = [];
         _deckStatus = MediaDeckStatus.emptyGallery;
-        _deckMessage =
-            'Keine passenden Fotos${_includeVideos ? ' oder Videos' : ''} in deiner Galerie gefunden.';
+        _deckMessage = switch (_deckMediaMode) {
+          MediaMode.photosOnly =>
+            'Keine passenden Fotos in deiner Galerie gefunden.',
+          MediaMode.videosOnly =>
+            'Keine passenden Videos in deiner Galerie gefunden.',
+          MediaMode.mixed =>
+            'Keine passenden Fotos oder Videos in deiner Galerie gefunden.',
+        };
         notifyListeners();
         return;
       }
@@ -268,7 +293,7 @@ class GameController extends ChangeNotifier {
     try {
       final picked = await _activeMediaSource.pickRandomDeck(
         count: defaultDeckCount,
-        includeVideos: _includeVideos,
+        mediaMode: _deckMediaMode,
         excludeAssetIds: currentAssetIds,
       );
       if (picked.isNotEmpty) {
@@ -297,7 +322,7 @@ class GameController extends ChangeNotifier {
           .whereType<String>()
           .toSet();
       final replacement = await _activeMediaSource.pickSingleReplacement(
-        includeVideos: _includeVideos,
+        mediaMode: _deckMediaMode,
         excludeAssetIds: exclude,
       );
       if (replacement != null && index < _selectedDeck.length) {
@@ -311,6 +336,126 @@ class GameController extends ChangeNotifier {
       _rerollingIndices.remove(index);
       notifyListeners();
     }
+  }
+
+  /// Preserves compatible items when the Host switches [MediaMode], removes
+  /// incompatible items, fills missing slots up to [defaultDeckCount], and
+  /// marks the deck for user review.
+  Future<void> reconcileDeckForMode(
+    MediaMode nextMode, {
+    bool markForReview = true,
+  }) async {
+    final token = ++_reconcileToken;
+    final kept = _selectedDeck
+        .where((item) => nextMode.accepts(item.type))
+        .toList();
+    final removedCount = _selectedDeck.length - kept.length;
+
+    _deckMediaMode = nextMode;
+    _selectedDeck = kept;
+    _needsDeckReview = markForReview;
+    _modeChangeNotice = _buildModeChangeNotice(
+      nextMode: nextMode,
+      keptCount: kept.length,
+      removedCount: removedCount,
+    );
+
+    final missing = (defaultDeckCount - kept.length).clamp(0, defaultDeckCount);
+    if (missing == 0) {
+      _deckStatus =
+          kept.isEmpty ? MediaDeckStatus.emptyGallery : MediaDeckStatus.ready;
+      notifyListeners();
+      return;
+    }
+
+    if (kept.isEmpty) {
+      _deckStatus = MediaDeckStatus.loading;
+    }
+    notifyListeners();
+
+    try {
+      final perm = await _activeMediaSource.requestPermission();
+      if (token != _reconcileToken) return;
+      _permissionResult = perm;
+      if (perm == MediaPermissionResult.denied) {
+        _deckStatus = kept.isEmpty
+            ? MediaDeckStatus.permissionDenied
+            : MediaDeckStatus.ready;
+        notifyListeners();
+        return;
+      }
+
+      final exclude = kept.map((e) => e.assetId).whereType<String>().toSet();
+      final added = await _activeMediaSource.pickRandomDeck(
+        count: missing,
+        mediaMode: nextMode,
+        excludeAssetIds: exclude,
+      );
+      if (token != _reconcileToken) return;
+
+      final combined = [...kept, ...added];
+      _selectedDeck = combined;
+      _deckStatus =
+          combined.isEmpty ? MediaDeckStatus.emptyGallery : MediaDeckStatus.ready;
+      if (combined.isEmpty) {
+        _deckMessage = switch (nextMode) {
+          MediaMode.photosOnly =>
+            'Keine passenden Fotos in deiner Galerie gefunden.',
+          MediaMode.videosOnly =>
+            'Keine passenden Videos in deiner Galerie gefunden.',
+          MediaMode.mixed =>
+            'Keine passenden Fotos oder Videos in deiner Galerie gefunden.',
+        };
+      }
+    } catch (e) {
+      if (token != _reconcileToken) return;
+      _deckStatus =
+          kept.isEmpty ? MediaDeckStatus.error : MediaDeckStatus.ready;
+      _deckMessage = 'Medien konnten nicht angepasst werden: $e';
+    }
+    notifyListeners();
+  }
+
+  String _buildModeChangeNotice({
+    required MediaMode nextMode,
+    required int keptCount,
+    required int removedCount,
+  }) {
+    if (removedCount > 0 && keptCount > 0) {
+      final keptLabel = nextMode == MediaMode.photosOnly ? 'Fotos' : 'Videos';
+      final removedLabel =
+          nextMode == MediaMode.photosOnly ? 'Video(s)' : 'Foto(s)';
+      return 'Host hat auf "${nextMode.label}" gewechselt – deine $keptCount $keptLabel blieben erhalten, $removedCount $removedLabel wurden entfernt & ersetzt.';
+    }
+    if (removedCount > 0 && keptCount == 0) {
+      return 'Host hat auf "${nextMode.label}" gewechselt – $removedCount unpassende Medien wurden ersetzt. Bitte prüfen.';
+    }
+    return 'Host hat auf "${nextMode.label}" gewechselt – deine bisherigen Medien bleiben erhalten. Überprüfe dein Deck oder würfle neu.';
+  }
+
+  void markDeckReviewed() {
+    _needsDeckReview = false;
+    _modeChangeNotice = null;
+    notifyListeners();
+  }
+
+  Future<void> prepareDeckForLobby({bool forceReload = false}) async {
+    final targetMode = _snapshot.settings.mediaMode;
+    if (_selectedDeck.isNotEmpty && !forceReload) {
+      if (_deckMediaMode != targetMode ||
+          _selectedDeck.any((m) => !targetMode.accepts(m.type))) {
+        await reconcileDeckForMode(
+          targetMode,
+          markForReview: _needsDeckReview,
+        );
+      } else {
+        _deckStatus = MediaDeckStatus.ready;
+        notifyListeners();
+      }
+      return;
+    }
+    _deckMediaMode = targetMode;
+    await loadRandomDeck(forceReload: true);
   }
 
   // LAN Discovery
@@ -354,7 +499,7 @@ class GameController extends ChangeNotifier {
         enableLanBeacon: enableLanBeacon,
       );
 
-      await _connectAndUpload(hostIp: '127.0.0.1', port: server.port);
+      await _connectAndAwaitLobby(hostIp: '127.0.0.1', port: server.port);
       _isConnecting = false;
       notifyListeners();
       return true;
@@ -379,7 +524,7 @@ class GameController extends ChangeNotifier {
 
     try {
       await stopDiscovery();
-      await _connectAndUpload(hostIp: hostIp.trim(), port: port);
+      await _connectAndAwaitLobby(hostIp: hostIp.trim(), port: port);
       _isConnecting = false;
       notifyListeners();
       return true;
@@ -391,11 +536,15 @@ class GameController extends ChangeNotifier {
     }
   }
 
-  Future<void> _connectAndUpload({
+  Future<void> _connectAndAwaitLobby({
     required String hostIp,
     required int port,
   }) async {
     final safeName = _playerName.trim().isEmpty ? 'Spieler' : _playerName.trim();
+    final initialStateFuture = _client.stateStream
+        .firstWhere((s) => s.players.isNotEmpty)
+        .timeout(const Duration(seconds: 3));
+
     await _client.connect(
       hostIp: hostIp,
       port: port,
@@ -403,10 +552,14 @@ class GameController extends ChangeNotifier {
       name: safeName,
       emoji: _playerEmoji,
       colorValue: _playerColorValue,
-      totalMediaCount: _selectedDeck.length,
+      totalMediaCount: 0,
     );
 
-    unawaited(uploadSelectedDeck());
+    try {
+      _snapshot = await initialStateFuture;
+      _deckMediaMode = _snapshot.settings.mediaMode;
+      _lastKnownModeRevision = _snapshot.mediaModeRevision;
+    } catch (_) {}
   }
 
   Future<void> uploadSelectedDeck() async {
@@ -493,6 +646,12 @@ class GameController extends ChangeNotifier {
     _isUploading = false;
     _uploadedCount = 0;
     _uploadTotal = 0;
+    _selectedDeck = [];
+    _deckStatus = MediaDeckStatus.idle;
+    _deckMediaMode = MediaMode.mixed;
+    _needsDeckReview = false;
+    _modeChangeNotice = null;
+    _lastKnownModeRevision = 0;
     await _client.disconnect();
     await _hostServer?.stop();
     _hostServer = null;
@@ -507,15 +666,27 @@ class GameController extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void setTestDeck(List<LocalMediaItem> items, {MediaMode? mediaMode}) {
+    _selectedDeck = List<LocalMediaItem>.from(items);
+    _deckStatus =
+        items.isEmpty ? MediaDeckStatus.emptyGallery : MediaDeckStatus.ready;
+    if (mediaMode != null) _deckMediaMode = mediaMode;
+    notifyListeners();
+  }
+
+  @visibleForTesting
   void setTestState({
     GameStateSnapshot? snapshot,
     bool? isHost,
     bool? isUploading,
   }) {
-    if (snapshot != null) _snapshot = snapshot;
     if (isHost != null) _isHost = isHost;
     if (isUploading != null) _isUploading = isUploading;
-    notifyListeners();
+    if (snapshot != null) {
+      _handleIncomingSnapshot(snapshot);
+    } else {
+      notifyListeners();
+    }
   }
 
   @override
