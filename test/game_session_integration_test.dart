@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_roulette/models/game_state.dart';
 import 'package:photo_roulette/models/lobby_settings.dart';
 import 'package:photo_roulette/models/media_item.dart';
+import 'package:photo_roulette/models/protocol_message.dart';
 import 'package:photo_roulette/services/game_client.dart';
 import 'package:photo_roulette/services/host_server.dart';
 import 'package:photo_roulette/services/media_source_service.dart';
@@ -189,6 +191,23 @@ void main() {
       expect(rangeBytes, 1024);
       httpClient.close(force: true);
 
+      // Verify GET /health returns valid DiscoveredLobby beacon JSON
+      final healthHttp = HttpClient();
+      final healthReq =
+          await healthHttp.get('127.0.0.1', server.port, '/health');
+      final healthResp = await healthReq.close();
+      expect(healthResp.statusCode, HttpStatus.ok);
+      final healthMap =
+          jsonDecode(await utf8.decodeStream(healthResp)) as Map<String, dynamic>;
+      final parsedHealthLobby = DiscoveredLobby.tryFromBeaconJson(
+        healthMap,
+        fallbackIp: '127.0.0.1',
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      expect(parsedHealthLobby, isNotNull);
+      expect(parsedHealthLobby!.lobbyName, 'Test Lobby');
+      healthHttp.close(force: true);
+
       // Host configures 3 rounds with minimum round duration 6s
       c1.updateSettings(
         const LobbySettings(
@@ -265,6 +284,38 @@ void main() {
       // host_1's round had c2 voting for host_1 (sole non-owner right) -> c2 has >0 score
       final guest2 = c1.state.players.firstWhere((p) => p.id == 'guest_2');
       expect(guest2.totalScore, greaterThanOrEqualTo(1000));
+
+      // Return to lobby and verify Host includeVideos=false strictly excludes videos
+      c1.returnToLobby();
+      await _waitUntil(() => c1.state.phase == GamePhase.lobby);
+      c1.updateSettings(
+        const LobbySettings(
+          totalRounds: 3,
+          roundDurationSeconds: 5,
+          includeVideos: false,
+        ),
+      );
+      await _waitUntil(() => c2.state.settings.includeVideos == false);
+      c1.startGame();
+
+      for (var r = 0; r < 3; r++) {
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundActive &&
+              c1.state.activeRound?.roundIndex == r,
+        );
+        expect(c1.state.activeRound!.mediaType, MediaType.image);
+        c1.castVote(roundIndex: r, targetPlayerId: 'host_1');
+        c2.castVote(roundIndex: r, targetPlayerId: 'host_1');
+        c3.castVote(roundIndex: r, targetPlayerId: 'host_1');
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundReveal &&
+              c1.state.lastRoundSummary?.roundIndex == r,
+        );
+        c1.nextRound();
+      }
+      await _waitUntil(() => c1.state.phase == GamePhase.gameOver);
     },
   );
 }

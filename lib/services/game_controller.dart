@@ -324,10 +324,13 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> refreshDiscovery() => _discovery.triggerManualScan();
+
   Future<void> stopDiscovery() async {
-    await _discoverySub?.cancel();
+    final sub = _discoverySub;
     _discoverySub = null;
     await _discovery.stopListening();
+    await sub?.cancel();
   }
 
   // Host & Join

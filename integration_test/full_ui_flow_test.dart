@@ -60,7 +60,12 @@ void main() {
         controller.dispose();
       });
 
-      await tester.pumpWidget(PhotoRouletteApp(controller: controller));
+      await tester.pumpWidget(
+        PhotoRouletteApp(
+          controller: controller,
+          requestPermissionsOnStart: false,
+        ),
+      );
       await _pumpFor(tester, const Duration(milliseconds: 800));
 
       // 1. HomeScreen: Enter player name and create lobby

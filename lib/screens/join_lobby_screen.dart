@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../models/protocol_message.dart';
 import '../services/game_controller.dart';
 import '../theme/app_theme.dart';
+import '../utils/qr_join_parser.dart';
 import 'lobby_screen.dart';
+import 'qr_scan_screen.dart';
 
 class JoinLobbyScreen extends StatefulWidget {
   const JoinLobbyScreen({super.key, required this.controller});
@@ -49,6 +51,18 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
     }
   }
 
+  Future<void> _scanQrAndJoin() async {
+    final target = await Navigator.of(context).push<QrJoinTarget>(
+      MaterialPageRoute<QrJoinTarget>(
+        builder: (_) => const QrScanScreen(),
+      ),
+    );
+    if (target == null || !mounted) return;
+    _ipController.text = target.hostIp;
+    _portController.text = target.port.toString();
+    await _connectTo(target.hostIp, target.port);
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -63,32 +77,51 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
             child: SafeArea(
               child: ResponsiveContainer(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Row(
-                              children: [
-                                Icon(
-                                  Icons.radar_rounded,
-                                  color: AppColors.sky,
-                                  size: 20,
-                                ),
-                                SizedBox(width: 8),
-                                Text(
-                                  'Lobbies im lokalen WLAN',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 16,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      FilledButton.icon(
+                        key: const Key('scan_qr_btn'),
+                        onPressed: ctrl.isConnecting ? null : _scanQrAndJoin,
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        label: const Text('QR-Code scannen'),
+                      ),
+                      const SizedBox(height: 14),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.radar_rounded,
+                                    color: AppColors.sky,
+                                    size: 20,
                                   ),
-                                ),
-                              ],
-                            ),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'Lobbies im lokalen WLAN',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    key: const Key('refresh_discovery_btn'),
+                                    onPressed: () => ctrl.refreshDiscovery(),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Neu suchen'),
+                                  ),
+                                ],
+                              ),
                             const SizedBox(height: 6),
                             const Text(
                               'Alle Spieler müssen im selben WLAN sein.',
@@ -227,7 +260,8 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                         ),
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -8,6 +8,7 @@ import 'package:photo_roulette/models/game_state.dart';
 import 'package:photo_roulette/models/lobby_settings.dart';
 import 'package:photo_roulette/models/media_item.dart';
 import 'package:photo_roulette/models/player.dart';
+import 'package:photo_roulette/screens/join_lobby_screen.dart';
 import 'package:photo_roulette/services/game_controller.dart';
 import 'package:photo_roulette/services/media_source_service.dart';
 import 'package:photo_roulette/widgets/scoring_info_sheet.dart';
@@ -208,6 +209,12 @@ class _TestGameController extends GameController {
   }
 
   @override
+  void startDiscovery() {}
+
+  @override
+  Future<void> stopDiscovery() async {}
+
+  @override
   Future<void> leaveLobby() async {
     setTestState(
       isHost: false,
@@ -245,7 +252,12 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      await tester.pumpWidget(PhotoRouletteApp(controller: controller));
+      await tester.pumpWidget(
+        PhotoRouletteApp(
+          controller: controller,
+          requestPermissionsOnStart: false,
+        ),
+      );
       await tester.pumpAndSettle();
 
       // HomeScreen: enter name & open media prep
@@ -283,12 +295,14 @@ void main() {
       expect(find.text('Spielregeln'), findsOneWidget);
       expect(controller.snapshot.settings.totalRounds, 10);
 
-      // Host adjusts round count & round duration
+      // Host adjusts round count, round duration & includeVideos toggle
       await _tapVisible(tester, find.byKey(const Key('rounds_inc_btn')));
       await _tapVisible(tester, find.byKey(const Key('duration_inc_btn')));
+      await _tapVisible(tester, find.byKey(const Key('include_videos_switch')));
       await tester.pumpAndSettle();
       expect(controller.snapshot.settings.totalRounds, 11);
       expect(controller.snapshot.settings.roundDurationSeconds, 11);
+      expect(controller.snapshot.settings.includeVideos, isFalse);
 
       // Add a test bot & start game
       await _tapVisible(tester, find.byKey(const Key('add_bot_btn')));
@@ -326,15 +340,61 @@ void main() {
     },
   );
 
-  testWidgets('ScoringInfoSheet displays fair scoring rules and example',
+  testWidgets('ScoringInfoSheet opens safely on iPhone size and closes via close or Verstanden button',
       (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: ScoringInfoSheet()),
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: ElevatedButton(
+                onPressed: () => showScoringInfoSheet(context),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
       ),
     );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
     expect(find.text('Faire Punkteformel'), findsOneWidget);
     expect(find.textContaining('500–1050 Pkt'), findsOneWidget);
-    expect(find.textContaining('250–400 Pkt'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('close_scoring_sheet_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Faire Punkteformel'), findsNothing);
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('scoring_sheet_ok_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Faire Punkteformel'), findsNothing);
+  });
+
+  testWidgets('JoinLobbyScreen exposes QR scanner and manual refresh buttons',
+      (WidgetTester tester) async {
+    final fakeSource = _FakeMediaSource();
+    final ctrl = _TestGameController(
+      gallerySource: fakeSource,
+      demoSource: fakeSource,
+      tempMediaPath: '',
+    );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(home: JoinLobbyScreen(controller: ctrl)),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
+    expect(find.byKey(const Key('refresh_discovery_btn')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

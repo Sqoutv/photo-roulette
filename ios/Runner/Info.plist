@@ -68,6 +68,8 @@
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Photo Roulette benötigt Zugriff auf deine Fotos und Videos, um zufällige Medien für die Spielrunde auszuwählen.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Photo Roulette benötigt Zugriff auf deine Kamera, um Lobby-QR-Codes zu scannen.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Photo Roulette nutzt das lokale WLAN, um Lobbies zu finden und Fotos/Videos mit Mitspielern im selben Netzwerk auszutauschen.</string>
 	<key>NSBonjourServices</key>

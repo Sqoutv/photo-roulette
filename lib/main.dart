@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'screens/home_screen.dart';
 import 'services/game_controller.dart';
+import 'services/startup_permissions_service.dart';
 import 'theme/app_theme.dart';
 
 void main() {
@@ -22,9 +23,14 @@ void main() {
 }
 
 class PhotoRouletteApp extends StatefulWidget {
-  const PhotoRouletteApp({super.key, this.controller});
+  const PhotoRouletteApp({
+    super.key,
+    this.controller,
+    this.requestPermissionsOnStart = true,
+  });
 
   final GameController? controller;
+  final bool requestPermissionsOnStart;
 
   @override
   State<PhotoRouletteApp> createState() => _PhotoRouletteAppState();
@@ -40,6 +46,11 @@ class _PhotoRouletteAppState extends State<PhotoRouletteApp> {
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? GameController();
     unawaited(_controller.init());
+    if (widget.requestPermissionsOnStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(StartupPermissionsService.requestAllOnFirstLaunch());
+      });
+    }
   }
 
   @override

@@ -6,6 +6,7 @@ import '../models/lobby_settings.dart';
 import '../models/player.dart';
 import '../services/game_controller.dart';
 import '../theme/app_theme.dart';
+import '../utils/qr_join_parser.dart';
 import '../widgets/player_avatar.dart';
 import '../widgets/scoring_info_sheet.dart';
 import 'game_screen.dart';
@@ -65,6 +66,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   void _showQrModal(BuildContext context, String ip, int port) {
     final address = '$ip:$port';
+    final qrPayload = QrJoinParser.format(ip, port);
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
@@ -87,7 +89,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: QrImageView(
-                  data: address,
+                  data: qrPayload,
                   version: QrVersions.auto,
                   size: 180,
                 ),
@@ -415,6 +417,61 @@ class _SettingsCard extends StatelessWidget {
                   onChanged(settings.copyWith(roundDurationSeconds: v.round())),
               decrementKey: const Key('duration_dec_btn'),
               incrementKey: const Key('duration_inc_btn'),
+            ),
+            const Divider(color: AppColors.border, height: 22),
+            Row(
+              children: [
+                const Icon(
+                  Icons.videocam_rounded,
+                  color: AppColors.sky,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Videos erlauben',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        'Der Host entscheidet, ob Videos mitspielen.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (isHost)
+                  Switch.adaptive(
+                    key: const Key('include_videos_switch'),
+                    value: settings.includeVideos,
+                    onChanged: (v) =>
+                        onChanged(settings.copyWith(includeVideos: v)),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      settings.includeVideos ? 'Fotos & Videos' : 'Nur Fotos',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.sky,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ],
         ),

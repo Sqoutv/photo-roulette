@@ -28,9 +28,19 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.controller.loadRandomDeck();
+      if (!mounted) return;
+      final ctrl = widget.controller;
+      if (widget.editExistingLobby) {
+        final hostAllowsVideos = ctrl.snapshot.settings.includeVideos;
+        if (ctrl.includeVideos != hostAllowsVideos) {
+          ctrl.toggleIncludeVideos(hostAllowsVideos);
+          return;
+        }
+      } else if (!ctrl.includeVideos) {
+        ctrl.toggleIncludeVideos(true);
+        return;
       }
+      ctrl.loadRandomDeck();
     });
   }
 
@@ -201,15 +211,19 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
                             size: 20,
                           ),
                           const SizedBox(width: 10),
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              'Videos einschließen',
-                              style: TextStyle(fontWeight: FontWeight.w600),
+                              widget.editExistingLobby
+                                  ? (ctrl.snapshot.settings.includeVideos
+                                      ? 'Host-Regel: Fotos & Videos sind erlaubt'
+                                      : 'Host-Regel: Nur Fotos in dieser Lobby')
+                                  : 'Zufällige Fotos & Videos – der Lobby-Host entscheidet, ob Videos mitspielen.',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.textSecondary,
+                              ),
                             ),
-                          ),
-                          Switch.adaptive(
-                            value: ctrl.includeVideos,
-                            onChanged: (v) => ctrl.toggleIncludeVideos(v),
                           ),
                         ],
                       ),

@@ -85,6 +85,19 @@ class HostServer {
   List<Player> get players => List.unmodifiable(_players);
   int get totalUploadedMediaCount => _mediaById.length;
 
+  DiscoveredLobby _currentBeacon() => DiscoveredLobby(
+        lobbyId: _lobbyId,
+        lobbyName: _lobbyName,
+        hostName: _hostName,
+        hostIp: _hostIp,
+        port: _port,
+        playerCount: _players.where((p) => p.isConnected).length,
+        roundCount: _settings.totalRounds,
+        roundDurationSeconds: _settings.roundDurationSeconds,
+        inGame: _phase != GamePhase.lobby,
+        lastSeenMs: DateTime.now().millisecondsSinceEpoch,
+      );
+
   Future<void> start({
     required String hostPlayerId,
     required String hostName,
@@ -118,20 +131,7 @@ class HostServer {
     });
 
     if (enableLanBeacon && allowLanBeacon) {
-      await _discovery.startBroadcasting(
-        () => DiscoveredLobby(
-          lobbyId: _lobbyId,
-          lobbyName: _lobbyName,
-          hostName: _hostName,
-          hostIp: _hostIp,
-          port: _port,
-          playerCount: _players.where((p) => p.isConnected).length,
-          roundCount: _settings.totalRounds,
-          roundDurationSeconds: _settings.roundDurationSeconds,
-          inGame: _phase != GamePhase.lobby,
-          lastSeenMs: DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
+      await _discovery.startBroadcasting(_currentBeacon);
     }
   }
 
@@ -202,10 +202,11 @@ class HostServer {
     }
 
     if (path == '/health') {
+      final payload = _currentBeacon().toBeaconJson()..['ok'] = true;
       request.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
-        ..write(jsonEncode({'ok': true, 'lobbyId': _lobbyId}));
+        ..write(jsonEncode(payload));
       await request.response.close();
       return;
     }
@@ -626,12 +627,20 @@ class HostServer {
       return;
     }
 
-    if (_mediaById.isEmpty) {
+    final eligibleMedia = _mediaById.values
+        .where((m) => _settings.includeVideos || m.type == MediaType.image)
+        .toList();
+
+    if (eligibleMedia.isEmpty) {
       _sendTo(
         hostConn,
-        const ProtocolMessage(
+        ProtocolMessage(
           type: MessageTypes.error,
-          payload: {'message': 'Noch keine Fotos oder Videos hochgeladen.'},
+          payload: {
+            'message': _mediaById.isEmpty
+                ? 'Noch keine Fotos oder Videos hochgeladen.'
+                : 'Keine Fotos im Pool – aktiviere "Videos erlauben" oder wähle Fotos im Deck.',
+          },
         ),
       );
       return;
@@ -656,12 +665,6 @@ class HostServer {
     for (final meta in _mediaById.values) {
       if (!_settings.includeVideos && meta.type == MediaType.video) continue;
       byOwner.putIfAbsent(meta.ownerPlayerId, () => []).add(meta);
-    }
-    if (byOwner.isEmpty) {
-      // Fallback if includeVideos was toggled off after video upload.
-      for (final meta in _mediaById.values) {
-        byOwner.putIfAbsent(meta.ownerPlayerId, () => []).add(meta);
-      }
     }
 
     final ownerIds = byOwner.keys.toList()..shuffle(_random);

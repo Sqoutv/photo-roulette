@@ -117,7 +117,10 @@ class GalleryMediaSource implements MediaSourceService {
     final picked = <LocalMediaItem>[];
     final usedIds = Set<String>.from(excludeAssetIds);
     final triedIndices = <int>{};
-    final maxAttempts = min(totalCount * 2 + 20, count * 12);
+    final maxAttempts = min(totalCount * 2 + 20, count * 14);
+    final maxVideosInDeck =
+        (includeVideos && count >= 4) ? max(1, (count * 0.4).floor()) : count;
+    var videoCount = 0;
 
     for (var attempt = 0;
         attempt < maxAttempts &&
@@ -134,11 +137,16 @@ class GalleryMediaSource implements MediaSourceService {
       if (entity.type != AssetType.image && entity.type != AssetType.video) {
         continue;
       }
-      // Prefer videos <= 90s so a random pick doesn't pull a huge movie.
-      if (entity.type == AssetType.video &&
-          entity.videoDuration.inSeconds > 90 &&
-          attempt < maxAttempts - count) {
-        continue;
+      if (entity.type == AssetType.video) {
+        // Keep >= 60% photos when photos exist so disabling videos in lobby works smoothly.
+        if (videoCount >= maxVideosInDeck && attempt < maxAttempts - count) {
+          continue;
+        }
+        // Prefer videos <= 90s so a random pick doesn't pull a huge movie.
+        if (entity.videoDuration.inSeconds > 90 &&
+            attempt < maxAttempts - count) {
+          continue;
+        }
       }
 
       final item = await _entityToLocalMediaItem(entity);
@@ -146,6 +154,7 @@ class GalleryMediaSource implements MediaSourceService {
 
       usedIds.add(entity.id);
       _entityCache[item.id] = entity;
+      if (item.isVideo) videoCount++;
       picked.add(item);
     }
 
@@ -352,11 +361,34 @@ class DemoMediaSource implements MediaSourceService {
         pool.where((e) => !excludeAssetIds.contains(e.assetPath)).toList();
     final sourcePool = preferred.isNotEmpty ? preferred : pool;
 
-    final result = <LocalMediaItem>[];
-    final shuffled = List<_DemoAssetSpec>.from(sourcePool)..shuffle(_random);
+    final photos = sourcePool.where((e) => e.type == MediaType.image).toList()
+      ..shuffle(_random);
+    final videos = sourcePool.where((e) => e.type == MediaType.video).toList()
+      ..shuffle(_random);
 
-    for (var i = 0; i < count; i++) {
-      final spec = shuffled[i % shuffled.length];
+    final selectedSpecs = <_DemoAssetSpec>[];
+    if (includeVideos && count >= 4 && photos.isNotEmpty && videos.isNotEmpty) {
+      final targetPhotos = max(1, (count * 0.7).ceil());
+      final targetVideos = count - targetPhotos;
+      for (var i = 0; i < targetPhotos; i++) {
+        selectedSpecs.add(photos[i % photos.length]);
+      }
+      for (var i = 0; i < targetVideos; i++) {
+        selectedSpecs.add(videos[i % videos.length]);
+      }
+      selectedSpecs.shuffle(_random);
+    } else {
+      final shuffled = List<_DemoAssetSpec>.from(sourcePool)..shuffle(_random);
+      for (var i = 0; i < count; i++) {
+        selectedSpecs.add(shuffled[i % shuffled.length]);
+        if (i % shuffled.length == shuffled.length - 1) {
+          shuffled.shuffle(_random);
+        }
+      }
+    }
+
+    final result = <LocalMediaItem>[];
+    for (final spec in selectedSpecs) {
       final thumbData = await rootBundle.load(spec.previewImageAssetPath);
       result.add(
         LocalMediaItem(
@@ -369,9 +401,6 @@ class DemoMediaSource implements MediaSourceService {
           demoAssetPath: spec.assetPath,
         ),
       );
-      if (i % shuffled.length == shuffled.length - 1) {
-        shuffled.shuffle(_random);
-      }
     }
     return result;
   }
