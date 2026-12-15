@@ -1,0 +1,270 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_roulette/models/game_state.dart';
+import 'package:photo_roulette/models/lobby_settings.dart';
+import 'package:photo_roulette/models/media_item.dart';
+import 'package:photo_roulette/services/game_client.dart';
+import 'package:photo_roulette/services/host_server.dart';
+import 'package:photo_roulette/services/media_source_service.dart';
+
+class _TestFileMediaSource implements MediaSourceService {
+  _TestFileMediaSource(this.itemsById, this.filesById);
+
+  final Map<String, LocalMediaItem> itemsById;
+  final Map<String, File> filesById;
+
+  @override
+  Future<List<LocalMediaItem>> pickRandomDeck({
+    required int count,
+    required bool includeVideos,
+    Set<String> excludeAssetIds = const {},
+  }) async =>
+      itemsById.values.take(count).toList();
+
+  @override
+  Future<LocalMediaItem?> pickSingleReplacement({
+    required bool includeVideos,
+    Set<String> excludeAssetIds = const {},
+  }) async =>
+      null;
+
+  @override
+  Future<PreparedMediaPayload> prepareUploadPayload(LocalMediaItem item) async {
+    final file = filesById[item.id]!;
+    return PreparedMediaPayload(
+      mediaId: item.id,
+      type: item.type,
+      durationMs: item.durationMs,
+      ext: item.isVideo ? 'mp4' : 'png',
+      filePath: file.path,
+    );
+  }
+
+  @override
+  Future<MediaPermissionResult> requestPermission() async =>
+      MediaPermissionResult.authorized;
+}
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 6),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw TimeoutException('Condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+  }
+}
+
+void main() {
+  test(
+    'End-to-end LAN session: HTTP Range, video duration rule, vote changing, 2s all-voted countdown & fair reveal',
+    () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('photo_roulette_int_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final demoPhoto = File('assets/demo/demo_photo_1.png');
+      final demoVideoShort = File('assets/demo/demo_video_short.mp4');
+      final demoVideoLong = File('assets/demo/demo_video_long.mp4');
+      expect(await demoPhoto.exists(), isTrue);
+      expect(await demoVideoShort.exists(), isTrue);
+      expect(await demoVideoLong.exists(), isTrue);
+
+      // Use 600ms lockCountdown so the test runs fast while verifying exact shortening behavior!
+      final server = HostServer(
+        lockCountdownMs: 600,
+        prepareTimeoutMs: 2500,
+        revealAutoAdvanceMs: 6000,
+      );
+      await server.start(
+        hostPlayerId: 'host_1',
+        hostName: 'Host',
+        lobbyName: 'Test Lobby',
+        preferredPort: 0,
+        enableLanBeacon: false,
+        storageBaseDir: tempDir,
+      );
+      addTearDown(server.stop);
+
+      final c1 = GameClient(cacheBaseDir: tempDir);
+      final c2 = GameClient(cacheBaseDir: tempDir);
+      final c3 = GameClient(cacheBaseDir: tempDir);
+      addTearDown(() async {
+        await c1.dispose();
+        await c2.dispose();
+        await c3.dispose();
+      });
+
+      await c1.connect(
+        hostIp: '127.0.0.1',
+        port: server.port,
+        playerId: 'host_1',
+        name: 'Host',
+        emoji: '📸',
+        colorValue: 0xFFFF4D6D,
+        totalMediaCount: 1,
+      );
+      await c2.connect(
+        hostIp: '127.0.0.1',
+        port: server.port,
+        playerId: 'guest_2',
+        name: 'Lena',
+        emoji: '🦊',
+        colorValue: 0xFF38BDF8,
+        totalMediaCount: 1,
+      );
+      await c3.connect(
+        hostIp: '127.0.0.1',
+        port: server.port,
+        playerId: 'guest_3',
+        name: 'Jonas',
+        emoji: '🚀',
+        colorValue: 0xFF22C55E,
+        totalMediaCount: 1,
+      );
+
+      await _waitUntil(() => c1.state.players.length == 3);
+
+      // Upload 1 PNG photo (host_1), 1 short 4s video (guest_2), 1 long 12s video (guest_3)
+      final item1 = LocalMediaItem(
+        id: 'm_photo',
+        type: MediaType.image,
+        durationMs: 0,
+        thumbnailBytes: Uint8List(0),
+      );
+      final item2 = LocalMediaItem(
+        id: 'm_vid_short',
+        type: MediaType.video,
+        durationMs: 4000,
+        thumbnailBytes: Uint8List(0),
+      );
+      final item3 = LocalMediaItem(
+        id: 'm_vid_long',
+        type: MediaType.video,
+        durationMs: 12000,
+        thumbnailBytes: Uint8List(0),
+      );
+
+      final source = _TestFileMediaSource(
+        {
+          item1.id: item1,
+          item2.id: item2,
+          item3.id: item3,
+        },
+        {
+          item1.id: demoPhoto,
+          item2.id: demoVideoShort,
+          item3.id: demoVideoLong,
+        },
+      );
+
+      await c1.uploadMediaList(items: [item1], source: source);
+      await c2.uploadMediaList(items: [item2], source: source);
+      await c3.uploadMediaList(items: [item3], source: source);
+
+      await _waitUntil(() => server.totalUploadedMediaCount == 3);
+
+      // Verify HTTP Range (206 Partial Content) on uploaded video
+      final httpClient = HttpClient();
+      final rangeReq =
+          await httpClient.get('127.0.0.1', server.port, '/media/m_vid_short');
+      rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-1023');
+      final rangeResp = await rangeReq.close();
+      expect(rangeResp.statusCode, HttpStatus.partialContent);
+      expect(
+        rangeResp.headers.value(HttpHeaders.contentRangeHeader),
+        startsWith('bytes 0-1023/'),
+      );
+      final rangeBytes = await rangeResp.fold<int>(0, (a, b) => a + b.length);
+      expect(rangeBytes, 1024);
+      httpClient.close(force: true);
+
+      // Host configures 3 rounds with minimum round duration 6s
+      c1.updateSettings(
+        const LobbySettings(
+          totalRounds: 3,
+          roundDurationSeconds: 6,
+          includeVideos: true,
+        ),
+      );
+      await _waitUntil(() => c2.state.settings.totalRounds == 3);
+      expect(c2.state.settings.roundDurationSeconds, 6);
+
+      c1.startGame();
+
+      // Play all 3 rounds and track effective durations + scoring
+      final observedDurationsByMediaId = <String, int>{};
+
+      for (var roundIdx = 0; roundIdx < 3; roundIdx++) {
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundActive &&
+              c1.state.activeRound?.roundIndex == roundIdx &&
+              c2.state.phase == GamePhase.roundActive &&
+              c3.state.phase == GamePhase.roundActive,
+        );
+
+        final active = c1.state.activeRound!;
+        observedDurationsByMediaId[active.mediaId] = active.effectiveRoundMs;
+
+        // Verify downloaded local file exists on client
+        expect(active.localMediaPath, isNotNull);
+        expect(await File(active.localMediaPath!).exists(), isTrue);
+
+        // Players cast votes and c2 changes their vote!
+        c1.castVote(roundIndex: roundIdx, targetPlayerId: 'host_1');
+        c2.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_3');
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        // c2 changes vote to host_1 before c3 votes
+        c2.castVote(roundIndex: roundIdx, targetPlayerId: 'host_1');
+        expect(c1.state.activeRound!.lockCountdownActive, isFalse);
+
+        // c3 votes -> triggers lockCountdownActive!
+        final allVotedAt = DateTime.now();
+        c3.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_2');
+
+        await _waitUntil(() => c1.state.activeRound?.lockCountdownActive == true);
+        // Even if c3 changes vote during the lock countdown, round ends on schedule!
+        c3.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_3');
+
+        await _waitUntil(
+          () =>
+              c1.state.phase == GamePhase.roundReveal &&
+              c1.state.lastRoundSummary?.roundIndex == roundIdx,
+        );
+        final elapsedAfterAllVoted = DateTime.now().difference(allVotedAt);
+        expect(elapsedAfterAllVoted.inMilliseconds, greaterThanOrEqualTo(500));
+        expect(elapsedAfterAllVoted.inMilliseconds, lessThan(2500));
+
+        // Verify c2's changed vote (host_1) was recorded
+        final summary = c1.state.lastRoundSummary!;
+        final c2RoundScore =
+            summary.scores.firstWhere((s) => s.playerId == 'guest_2');
+        expect(c2RoundScore.guessedPlayerId, 'host_1');
+
+        c1.nextRound();
+      }
+
+      // Check video duration minimum rule across all 3 media types:
+      expect(observedDurationsByMediaId['m_photo'], 6000);
+      expect(observedDurationsByMediaId['m_vid_short'], 6000); // 4s video -> min 6s
+      expect(observedDurationsByMediaId['m_vid_long'], 12000); // 12s video -> 12s
+
+      await _waitUntil(() => c1.state.phase == GamePhase.gameOver);
+      expect(c1.state.players.length, 3);
+      // host_1's round had c2 voting for host_1 (sole non-owner right) -> c2 has >0 score
+      final guest2 = c1.state.players.firstWhere((p) => p.id == 'guest_2');
+      expect(guest2.totalScore, greaterThanOrEqualTo(1000));
+    },
+  );
+}

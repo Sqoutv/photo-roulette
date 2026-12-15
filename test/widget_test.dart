@@ -1,0 +1,340 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_roulette/main.dart';
+import 'package:photo_roulette/models/game_state.dart';
+import 'package:photo_roulette/models/lobby_settings.dart';
+import 'package:photo_roulette/models/media_item.dart';
+import 'package:photo_roulette/models/player.dart';
+import 'package:photo_roulette/services/game_controller.dart';
+import 'package:photo_roulette/services/media_source_service.dart';
+import 'package:photo_roulette/widgets/scoring_info_sheet.dart';
+
+class _FakeMediaSource implements MediaSourceService {
+  int _counter = 0;
+
+  static final Uint8List _png1x1 = Uint8List.fromList([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+  ]);
+
+  LocalMediaItem _makeItem() {
+    _counter++;
+    return LocalMediaItem(
+      id: 'fake_$_counter',
+      type: MediaType.image,
+      durationMs: 0,
+      thumbnailBytes: _png1x1,
+      assetId: 'asset_$_counter',
+    );
+  }
+
+  @override
+  Future<List<LocalMediaItem>> pickRandomDeck({
+    required int count,
+    required bool includeVideos,
+    Set<String> excludeAssetIds = const {},
+  }) async =>
+      List.generate(count, (_) => _makeItem());
+
+  @override
+  Future<LocalMediaItem?> pickSingleReplacement({
+    required bool includeVideos,
+    Set<String> excludeAssetIds = const {},
+  }) async =>
+      _makeItem();
+
+  @override
+  Future<PreparedMediaPayload> prepareUploadPayload(LocalMediaItem item) async =>
+      PreparedMediaPayload(
+        mediaId: item.id,
+        type: MediaType.image,
+        durationMs: 0,
+        ext: 'png',
+        bytes: _png1x1,
+      );
+
+  @override
+  Future<MediaPermissionResult> requestPermission() async =>
+      MediaPermissionResult.authorized;
+}
+
+class _TestGameController extends GameController {
+  _TestGameController({
+    required super.gallerySource,
+    required super.demoSource,
+    required this.tempMediaPath,
+  });
+
+  final String tempMediaPath;
+
+  @override
+  Future<bool> createAndJoinHostLobby({bool enableLanBeacon = true}) async {
+    final hostPlayer = Player(
+      id: playerId,
+      name: playerName.isEmpty ? 'Max' : playerName,
+      emoji: playerEmoji,
+      colorValue: playerColorValue,
+      isHost: true,
+      isReady: true,
+      uploadedMediaCount: selectedDeck.length,
+      totalMediaCount: selectedDeck.length,
+    );
+    setTestState(
+      isHost: true,
+      isUploading: false,
+      snapshot: GameStateSnapshot(
+        lobbyName: "${hostPlayer.name}'s Lobby",
+        phase: GamePhase.lobby,
+        players: [hostPlayer],
+        settings: const LobbySettings(),
+        hostIp: '127.0.0.1',
+        hostPort: 8765,
+      ),
+    );
+    return true;
+  }
+
+  @override
+  void updateHostSettings(LobbySettings settings) {
+    setTestState(snapshot: snapshot.copyWith(settings: settings));
+  }
+
+  @override
+  void addTestBot() {
+    const bot = Player(
+      id: 'bot_1',
+      name: 'Lena (Bot)',
+      emoji: '🦊',
+      colorValue: 0xFF38BDF8,
+      isHost: false,
+      isBot: true,
+      isReady: true,
+    );
+    setTestState(
+      snapshot: snapshot.copyWith(players: [...snapshot.players, bot]),
+    );
+  }
+
+  @override
+  void startGame() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final roundMs = snapshot.settings.roundDurationSeconds * 1000;
+    setTestState(
+      snapshot: snapshot.copyWith(
+        phase: GamePhase.roundActive,
+        activeRound: ActiveRoundInfo(
+          roundIndex: 0,
+          totalRounds: snapshot.settings.totalRounds,
+          mediaId: 'm1',
+          mediaUrl: '/media/m1',
+          mediaType: MediaType.image,
+          videoDurationMs: 0,
+          effectiveRoundMs: roundMs,
+          startedAtServerMs: now,
+          endsAtServerMs: now + roundMs,
+          localMediaPath: tempMediaPath,
+        ),
+      ),
+    );
+  }
+
+  @override
+  void castVote(String targetPlayerId) {
+    final active = snapshot.activeRound;
+    if (active == null) return;
+    setTestState(
+      snapshot: snapshot.copyWith(
+        activeRound: active.copyWith(
+          myVoteTargetId: targetPlayerId,
+          votedPlayerIds: {...active.votedPlayerIds, playerId},
+        ),
+      ),
+    );
+  }
+
+  void showRevealForTest() {
+    final bot = snapshot.players.firstWhere((p) => p.isBot);
+    setTestState(
+      snapshot: snapshot.copyWith(
+        phase: GamePhase.roundReveal,
+        lastRoundSummary: RoundSummary(
+          roundIndex: 0,
+          totalRounds: snapshot.settings.totalRounds,
+          mediaId: 'm1',
+          mediaType: MediaType.image,
+          ownerPlayerId: bot.id,
+          effectiveRoundMs: 11000,
+          correctNonOwnerCount: 1,
+          totalNonOwnerCount: 1,
+          scores: [
+            PlayerRoundScore(
+              playerId: playerId,
+              guessedPlayerId: bot.id,
+              isCorrect: true,
+              isOwnMedia: false,
+              basePoints: 500,
+              rarityBonus: 250,
+              camouflageBonus: 0,
+              speedBonus: 40,
+              totalDelta: 790,
+              newTotalScore: 790,
+            ),
+            PlayerRoundScore(
+              playerId: bot.id,
+              guessedPlayerId: playerId,
+              isCorrect: false,
+              isOwnMedia: true,
+              basePoints: 0,
+              rarityBonus: 0,
+              camouflageBonus: 0,
+              speedBonus: 0,
+              totalDelta: 0,
+              newTotalScore: 0,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<void> leaveLobby() async {
+    setTestState(
+      isHost: false,
+      isUploading: false,
+      snapshot: const GameStateSnapshot(),
+    );
+  }
+}
+
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+}
+
+void main() {
+  testWidgets(
+    'Full UI flow: profile -> media prep reroll single/all -> host lobby settings -> voting & vote change -> reveal',
+    (WidgetTester tester) async {
+      final tempDir =
+          Directory.systemTemp.createTempSync('photo_roulette_widget_');
+      final sampleImg = File('${tempDir.path}/sample.png');
+      sampleImg.writeAsBytesSync(_FakeMediaSource._png1x1);
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final fakeSource = _FakeMediaSource();
+      final controller = _TestGameController(
+        gallerySource: fakeSource,
+        demoSource: fakeSource,
+        tempMediaPath: sampleImg.path,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(PhotoRouletteApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      // HomeScreen: enter name & open media prep
+      expect(find.text('Photo Roulette'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('player_name_field')),
+        'Max',
+      );
+      await _tapVisible(tester, find.byKey(const Key('create_lobby_btn')));
+      await tester.pumpAndSettle();
+
+      // MediaPrepScreen: 10 random cards loaded
+      expect(find.text('Deine Zufallsauswahl'), findsOneWidget);
+      expect(controller.selectedDeck.length, 10);
+      final firstIdBefore = controller.selectedDeck.first.id;
+      final secondIdBefore = controller.selectedDeck[1].id;
+
+      // Single card reroll changes only the first card
+      await tester.tap(find.byKey(const Key('reroll_card_0')));
+      await tester.pumpAndSettle();
+      expect(controller.selectedDeck.first.id, isNot(firstIdBefore));
+      expect(controller.selectedDeck[1].id, secondIdBefore);
+
+      // Reroll all replaces all cards
+      final idsBeforeAll = controller.selectedDeck.map((e) => e.id).toSet();
+      await tester.tap(find.byKey(const Key('reroll_all_btn')));
+      await tester.pumpAndSettle();
+      final idsAfterAll = controller.selectedDeck.map((e) => e.id).toSet();
+      expect(idsAfterAll.intersection(idsBeforeAll), isEmpty);
+
+      // Continue to LobbyScreen
+      await tester.tap(find.byKey(const Key('continue_media_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Spielregeln'), findsOneWidget);
+      expect(controller.snapshot.settings.totalRounds, 10);
+
+      // Host adjusts round count & round duration
+      await _tapVisible(tester, find.byKey(const Key('rounds_inc_btn')));
+      await _tapVisible(tester, find.byKey(const Key('duration_inc_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.settings.totalRounds, 11);
+      expect(controller.snapshot.settings.roundDurationSeconds, 11);
+
+      // Add a test bot & start game
+      await _tapVisible(tester, find.byKey(const Key('add_bot_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.players.length, 2);
+
+      await _tapVisible(tester, find.byKey(const Key('start_game_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(controller.snapshot.phase, GamePhase.roundActive);
+
+      // Vote for self first, then change vote to bot before round ends!
+      final bot = controller.snapshot.players.firstWhere((p) => p.isBot);
+      await tester.tap(find.byKey(Key('vote_player_${controller.playerId}')));
+      await tester.pump();
+      expect(
+        controller.snapshot.activeRound!.myVoteTargetId,
+        controller.playerId,
+      );
+
+      await tester.tap(find.byKey(Key('vote_player_${bot.id}')));
+      await tester.pump();
+      expect(controller.snapshot.activeRound!.myVoteTargetId, bot.id);
+
+      // Reveal phase shows owner and fair breakdown
+      controller.showRevealForTest();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.textContaining('Auflösung'), findsOneWidget);
+      expect(find.text('+790'), findsOneWidget);
+
+      // Cleanly unmount widget tree so GameScreen's periodic ticker is disposed
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('ScoringInfoSheet displays fair scoring rules and example',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: ScoringInfoSheet()),
+      ),
+    );
+    expect(find.text('Faire Punkteformel'), findsOneWidget);
+    expect(find.textContaining('500–1050 Pkt'), findsOneWidget);
+    expect(find.textContaining('250–400 Pkt'), findsOneWidget);
+  });
+}
