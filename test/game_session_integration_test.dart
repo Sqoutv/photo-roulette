@@ -145,8 +145,26 @@ void main() {
         durationMs: 0,
         thumbnailBytes: Uint8List(0),
       );
+      final item1C2 = LocalMediaItem(
+        id: 'm_photo_c2',
+        type: MediaType.image,
+        durationMs: 0,
+        thumbnailBytes: Uint8List(0),
+      );
+      final item1C3 = LocalMediaItem(
+        id: 'm_photo_c3',
+        type: MediaType.image,
+        durationMs: 0,
+        thumbnailBytes: Uint8List(0),
+      );
       final item2 = LocalMediaItem(
         id: 'm_vid_short',
+        type: MediaType.video,
+        durationMs: 4000,
+        thumbnailBytes: Uint8List(0),
+      );
+      final item2C1 = LocalMediaItem(
+        id: 'm_vid_short_c1',
         type: MediaType.video,
         durationMs: 4000,
         thumbnailBytes: Uint8List(0),
@@ -161,21 +179,50 @@ void main() {
       final source = _TestFileMediaSource(
         {
           item1.id: item1,
+          item1C2.id: item1C2,
+          item1C3.id: item1C3,
           item2.id: item2,
+          item2C1.id: item2C1,
           item3.id: item3,
         },
         {
           item1.id: demoPhoto,
+          item1C2.id: demoPhoto,
+          item1C3.id: demoPhoto,
           item2.id: demoVideoShort,
+          item2C1.id: demoVideoShort,
           item3.id: demoVideoLong,
         },
       );
 
+      final errors = <String>[];
+      final errSub = c1.errorStream.listen(errors.add);
+      addTearDown(errSub.cancel);
+
       await c1.uploadMediaList(items: [item1], source: source);
       await c2.uploadMediaList(items: [item2], source: source);
-      await c3.uploadMediaList(items: [item3], source: source);
 
-      await _waitUntil(() => server.totalUploadedMediaCount == 3);
+      // c3 has NOT uploaded any media yet -> starting MUST fail!
+      await _waitUntil(() => c1.state.players.firstWhere((p) => p.id == 'guest_2').isReady);
+      c1.startGame();
+      await _waitUntil(() => errors.isNotEmpty);
+      expect(errors.last, contains('Jonas'));
+      expect(server.phase, GamePhase.lobby);
+
+      // Even if c3 tries to spoof playerReady with 0 uploaded media, server blocks it!
+      c3.setReady(isReady: true, totalMediaCount: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(
+        server.players.firstWhere((p) => p.id == 'guest_3').isReady,
+        isFalse,
+      );
+
+      await c3.uploadMediaList(items: [item3], source: source);
+      await _waitUntil(
+        () =>
+            server.totalUploadedMediaCount == 3 &&
+            server.players.every((p) => p.isReady),
+      );
 
       // Verify HTTP Range (206 Partial Content) on uploaded video
       final httpClient = HttpClient();
@@ -315,6 +362,22 @@ void main() {
       );
       expect(server.totalUploadedMediaCount, 1);
 
+      // Starting before c2 & c3 upload photos for photosOnly MUST fail!
+      final errCountBeforePhotos = errors.length;
+      c1.startGame();
+      await _waitUntil(() => errors.length > errCountBeforePhotos);
+      expect(server.phase, GamePhase.lobby);
+
+      // Now c2 & c3 upload photos and mark ready (and c1 confirms ready too)
+      await c1.uploadMediaList(items: [item1], source: source);
+      await c2.uploadMediaList(items: [item1C2], source: source);
+      await c3.uploadMediaList(items: [item1C3], source: source);
+      await _waitUntil(
+        () =>
+            server.totalUploadedMediaCount == 3 &&
+            server.players.every((p) => p.isReady),
+      );
+
       c1.startGame();
 
       for (var r = 0; r < 3; r++) {
@@ -341,14 +404,12 @@ void main() {
         label: 'photosOnly gameOver (phase=${c1.state.phase})',
       );
 
-      // Re-upload videos and verify MediaMode.videosOnly plays strictly videos!
+      // Re-upload videos for ALL 3 human players and verify MediaMode.videosOnly plays strictly videos!
       c1.returnToLobby();
       await _waitUntil(
         () => c1.state.phase == GamePhase.lobby,
         label: 'returnToLobby 2 (phase=${c1.state.phase})',
       );
-      await c2.uploadMediaList(items: [item2], source: source);
-      await c3.uploadMediaList(items: [item3], source: source);
       c1.updateSettings(
         const LobbySettings(
           totalRounds: 3,
@@ -360,7 +421,15 @@ void main() {
         () => c2.state.settings.mediaMode == MediaMode.videosOnly,
         label: 'videosOnly settings (mode=${c2.state.settings.mediaMode})',
       );
-      expect(server.totalUploadedMediaCount, 2);
+
+      await c1.uploadMediaList(items: [item2C1], source: source);
+      await c2.uploadMediaList(items: [item2], source: source);
+      await c3.uploadMediaList(items: [item3], source: source);
+      await _waitUntil(
+        () =>
+            server.totalUploadedMediaCount == 3 &&
+            server.players.every((p) => p.isReady),
+      );
 
       c1.startGame();
       for (var r = 0; r < 3; r++) {

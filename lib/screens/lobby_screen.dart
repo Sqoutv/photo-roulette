@@ -350,14 +350,57 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           ),
                         )
                       else if (ctrl.isHost)
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            key: const Key('start_game_btn'),
-                            onPressed: ctrl.isUploading ? null : ctrl.startGame,
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('Spiel starten'),
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (ctrl.startBlockedReason != null) ...[
+                              Container(
+                                key: const Key('start_blocked_hint'),
+                                margin: const EdgeInsets.only(bottom: 10),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.amber.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: AppColors.amber.withValues(
+                                      alpha: 0.55,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 18,
+                                      color: AppColors.amber,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        ctrl.startBlockedReason!,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            FilledButton.icon(
+                              key: const Key('start_game_btn'),
+                              onPressed: ctrl.canHostStartGame
+                                  ? ctrl.startGame
+                                  : null,
+                              icon: const Icon(Icons.play_arrow_rounded),
+                              label: const Text('Spiel starten'),
+                            ),
+                          ],
                         )
                       else
                         SizedBox(
@@ -749,15 +792,7 @@ class _PlayerRow extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  player.isBot
-                      ? 'Test-Bot · stimmt automatisch ab'
-                      : '${player.uploadedMediaCount}/${player.totalMediaCount} Medien hochgeladen',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
+                _buildMediaStatusText(player),
               ],
             ),
           ),
@@ -767,6 +802,53 @@ class _PlayerRow extends StatelessWidget {
             size: 20,
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMediaStatusText(Player player) {
+    if (player.isBot) {
+      return const Text(
+        'Test-Bot · stimmt automatisch ab',
+        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+      );
+    }
+    if (player.totalMediaCount <= 0 || player.uploadedMediaCount == 0) {
+      return const Text(
+        'Keine Medien ausgewählt',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: AppColors.amber,
+        ),
+      );
+    }
+    if (player.uploadedMediaCount < player.totalMediaCount) {
+      return Text(
+        'Lade hoch: ${player.uploadedMediaCount}/${player.totalMediaCount}',
+        style: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: AppColors.sky,
+        ),
+      );
+    }
+    if (!player.isReady) {
+      return Text(
+        '${player.uploadedMediaCount}/${player.totalMediaCount} Medien · Prüfung ausstehend',
+        style: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: AppColors.amber,
+        ),
+      );
+    }
+    return Text(
+      '${player.uploadedMediaCount}/${player.totalMediaCount} Medien bereit',
+      style: const TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        color: AppColors.success,
       ),
     );
   }

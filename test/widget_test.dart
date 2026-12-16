@@ -123,6 +123,24 @@ class _TestGameController extends GameController {
   }
 
   @override
+  Future<void> uploadSelectedDeck() async {
+    final updatedPlayers = snapshot.players.map((p) {
+      if (p.id == playerId) {
+        return p.copyWith(
+          uploadedMediaCount: selectedDeck.length,
+          totalMediaCount: selectedDeck.length,
+          isReady: selectedDeck.isNotEmpty,
+        );
+      }
+      return p;
+    }).toList();
+    setTestState(
+      isUploading: false,
+      snapshot: snapshot.copyWith(players: updatedPlayers),
+    );
+  }
+
+  @override
   void updateHostSettings(LobbySettings settings) {
     final modeChanged = settings.mediaMode != snapshot.settings.mediaMode;
     setTestState(
@@ -352,10 +370,49 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.needsDeckReview, isFalse);
 
-      // Add a test bot & start game
+      // Add a test bot & verify start is blocked if a human guest has no media
       await _tapVisible(tester, find.byKey(const Key('add_bot_btn')));
       await tester.pumpAndSettle();
       expect(controller.snapshot.players.length, 2);
+
+      const guestWithoutMedia = Player(
+        id: 'guest_no_media',
+        name: 'OhneBild',
+        emoji: '🙈',
+        colorValue: 0xFFA855F7,
+        isHost: false,
+        isBot: false,
+        isReady: false,
+        uploadedMediaCount: 0,
+        totalMediaCount: 0,
+      );
+      controller.setTestState(
+        snapshot: controller.snapshot.copyWith(
+          players: [...controller.snapshot.players, guestWithoutMedia],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.canHostStartGame, isFalse);
+      expect(find.byKey(const Key('start_blocked_hint')), findsOneWidget);
+
+      // Once the guest completes their media upload & isReady, Host can start!
+      controller.setTestState(
+        snapshot: controller.snapshot.copyWith(
+          players: controller.snapshot.players
+              .map(
+                (p) => p.id == 'guest_no_media'
+                    ? p.copyWith(
+                        uploadedMediaCount: 10,
+                        totalMediaCount: 10,
+                        isReady: true,
+                      )
+                    : p,
+              )
+              .toList(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.canHostStartGame, isTrue);
 
       await _tapVisible(tester, find.byKey(const Key('start_game_btn')));
       await tester.pump();

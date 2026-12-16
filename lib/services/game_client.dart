@@ -155,6 +155,7 @@ class GameClient {
       throw StateError('Nicht mit Lobby verbunden');
     }
 
+    setReady(isReady: false, totalMediaCount: items.length);
     await clearUploadedMedia();
     if (items.isEmpty) {
       onProgress?.call(0, 0);
@@ -174,6 +175,7 @@ class GameClient {
         }),
       );
     }
+    setReady(isReady: true, totalMediaCount: items.length);
   }
 
   Future<void> _uploadSingle({

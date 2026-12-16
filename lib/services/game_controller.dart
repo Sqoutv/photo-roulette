@@ -167,6 +167,48 @@ class GameController extends ChangeNotifier {
     return null;
   }
 
+  List<Player> get incompleteHumanPlayers => _snapshot.players
+      .where(
+        (p) =>
+            p.isConnected &&
+            !p.isBot &&
+            (p.totalMediaCount <= 0 ||
+                p.uploadedMediaCount < p.totalMediaCount ||
+                !p.isReady),
+      )
+      .toList();
+
+  bool get canHostStartGame =>
+      _isHost &&
+      !_isUploading &&
+      !_needsDeckReview &&
+      _selectedDeck.isNotEmpty &&
+      _snapshot.players.where((p) => p.isConnected).length >= 2 &&
+      incompleteHumanPlayers.isEmpty;
+
+  String? get startBlockedReason {
+    if (!_isHost) return null;
+    if (_isUploading) return 'Medien werden noch hochgeladen...';
+    if (_needsDeckReview) {
+      return 'Bitte prüfe zuerst deine angepassten Medien.';
+    }
+    if (_selectedDeck.isEmpty) {
+      return 'Bitte wähle zuerst deine Fotos/Videos aus.';
+    }
+    final activeCount = _snapshot.players.where((p) => p.isConnected).length;
+    if (activeCount < 2) {
+      return 'Mindestens 2 Spieler (oder ein Test-Bot) benötigt.';
+    }
+    final incomplete = incompleteHumanPlayers;
+    if (incomplete.isNotEmpty) {
+      final names = incomplete
+          .map((p) => '${p.name} (${p.uploadedMediaCount}/${p.totalMediaCount})')
+          .join(', ');
+      return 'Warte auf vollständige Medienauswahl: $names';
+    }
+    return null;
+  }
+
   Future<void> init() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -578,10 +620,6 @@ class GameController extends ChangeNotifier {
           _uploadTotal = total;
           notifyListeners();
         },
-      );
-      _client.setReady(
-        isReady: true,
-        totalMediaCount: _selectedDeck.length,
       );
     } catch (e) {
       _lastError = 'Medien-Upload fehlgeschlagen: $e';

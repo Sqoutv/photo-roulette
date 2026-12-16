@@ -236,6 +236,14 @@ class HostServer {
         return;
       }
 
+      final parsedType = MediaType.fromJson(typeRaw);
+      if (!_settings.mediaMode.accepts(parsedType)) {
+        await request.drain<void>();
+        request.response.statusCode = HttpStatus.conflict;
+        await request.response.close();
+        return;
+      }
+
       final safeExt = ext.isEmpty ? (typeRaw == 'video' ? 'mp4' : 'jpg') : ext;
       final outFile = File('${_sessionDir!.path}/$mediaId.$safeExt');
       final sink = outFile.openWrite();
@@ -244,7 +252,7 @@ class HostServer {
       final meta = RemoteMediaMeta(
         mediaId: mediaId,
         ownerPlayerId: playerId,
-        type: MediaType.fromJson(typeRaw),
+        type: parsedType,
         durationMs: durationMs,
         ext: safeExt,
         filePath: outFile.path,
@@ -453,13 +461,22 @@ class HostServer {
       case MessageTypes.playerReady:
         final pid = conn.playerId;
         if (pid != null && _phase == GamePhase.lobby) {
-          final isReady = payload['isReady'] as bool? ?? false;
+          final requestedReady = payload['isReady'] as bool? ?? false;
           final totalMedia = payload['totalMediaCount'] as int?;
           final idx = _players.indexWhere((p) => p.id == pid);
           if (idx != -1) {
-            _players[idx] = _players[idx].copyWith(
-              isReady: isReady,
-              totalMediaCount: totalMedia ?? _players[idx].totalMediaCount,
+            final current = _players[idx];
+            final nextTotal = totalMedia ?? current.totalMediaCount;
+            final uploadedCount = _eligibleMediaCountForPlayer(pid);
+            final allowedReady = current.isBot
+                ? requestedReady
+                : (requestedReady &&
+                    nextTotal > 0 &&
+                    uploadedCount >= nextTotal);
+            _players[idx] = current.copyWith(
+              isReady: allowedReady,
+              totalMediaCount: nextTotal,
+              uploadedMediaCount: uploadedCount,
             );
             _broadcastLobbyState();
           }
@@ -616,10 +633,23 @@ class HostServer {
     _broadcastLobbyState();
   }
 
+  int _eligibleMediaCountForPlayer(String playerId) {
+    var count = 0;
+    for (final meta in _mediaById.values) {
+      if (meta.ownerPlayerId == playerId &&
+          _settings.mediaMode.accepts(meta.type)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   void _recomputePlayerUploadCounts() {
     final counts = <String, int>{};
     for (final meta in _mediaById.values) {
-      counts[meta.ownerPlayerId] = (counts[meta.ownerPlayerId] ?? 0) + 1;
+      if (_settings.mediaMode.accepts(meta.type)) {
+        counts[meta.ownerPlayerId] = (counts[meta.ownerPlayerId] ?? 0) + 1;
+      }
     }
     for (var i = 0; i < _players.length; i++) {
       final p = _players[i];
@@ -635,6 +665,32 @@ class HostServer {
         const ProtocolMessage(
           type: MessageTypes.error,
           payload: {'message': 'Mindestens 2 Spieler (oder ein Test-Bot) benötigt.'},
+        ),
+      );
+      return;
+    }
+
+    _recomputePlayerUploadCounts();
+    final incompleteNames = <String>[];
+    for (final p in activePlayers) {
+      if (p.isBot) continue;
+      final eligibleCount = _eligibleMediaCountForPlayer(p.id);
+      if (eligibleCount == 0 ||
+          p.totalMediaCount <= 0 ||
+          eligibleCount < p.totalMediaCount ||
+          !p.isReady) {
+        incompleteNames.add('${p.name} ($eligibleCount/${p.totalMediaCount})');
+      }
+    }
+    if (incompleteNames.isNotEmpty) {
+      _sendTo(
+        hostConn,
+        ProtocolMessage(
+          type: MessageTypes.error,
+          payload: {
+            'message':
+                'Spiel kann nicht gestartet werden – Medien fehlen noch bei: ${incompleteNames.join(', ')}.',
+          },
         ),
       );
       return;
@@ -691,17 +747,35 @@ class HostServer {
     }
   }
 
-  /// Interleaves uploaded media fairly across owners, prioritizing unique items.
+  /// Interleaves uploaded media fairly across owners and shuffles the order
+  /// randomly (avoiding predictable A, B, A, B alternation while preserving fairness).
   List<RemoteMediaMeta> _buildBalancedDeck(int desiredRounds) {
+    final eligible = _mediaById.values
+        .where((meta) => _settings.mediaMode.accepts(meta.type))
+        .toList();
+    return buildRandomizedFairDeck(
+      eligibleMedia: eligible,
+      desiredRounds: desiredRounds,
+      random: _random,
+    );
+  }
+
+  @visibleForTesting
+  static List<RemoteMediaMeta> buildRandomizedFairDeck({
+    required List<RemoteMediaMeta> eligibleMedia,
+    required int desiredRounds,
+    required Random random,
+  }) {
+    if (eligibleMedia.isEmpty || desiredRounds <= 0) return const [];
+
     final byOwner = <String, List<RemoteMediaMeta>>{};
-    for (final meta in _mediaById.values) {
-      if (!_settings.mediaMode.accepts(meta.type)) continue;
+    for (final meta in eligibleMedia) {
       byOwner.putIfAbsent(meta.ownerPlayerId, () => []).add(meta);
     }
 
-    final ownerIds = byOwner.keys.toList()..shuffle(_random);
+    final ownerIds = byOwner.keys.toList()..shuffle(random);
     for (final list in byOwner.values) {
-      list.shuffle(_random);
+      list.shuffle(random);
     }
 
     final uniqueBalanced = <RemoteMediaMeta>[];
@@ -720,9 +794,31 @@ class HostServer {
     }
 
     if (uniqueBalanced.isEmpty) return const [];
+
+    // Take fair balanced prefix first, then shuffle randomly across rounds.
+    if (desiredRounds <= uniqueBalanced.length) {
+      final slice = uniqueBalanced.sublist(0, desiredRounds)..shuffle(random);
+      return slice;
+    }
+
     final deck = <RemoteMediaMeta>[];
-    for (var i = 0; i < desiredRounds; i++) {
-      deck.add(uniqueBalanced[i % uniqueBalanced.length]);
+    while (deck.length < desiredRounds) {
+      final remaining = desiredRounds - deck.length;
+      final chunk = remaining >= uniqueBalanced.length
+          ? List<RemoteMediaMeta>.from(uniqueBalanced)
+          : uniqueBalanced.sublist(0, remaining);
+      chunk.shuffle(random);
+
+      // Avoid repeating the exact same media back-to-back across cycle boundaries.
+      if (deck.isNotEmpty &&
+          chunk.length > 1 &&
+          chunk.first.mediaId == deck.last.mediaId) {
+        final swapIdx = 1 + random.nextInt(chunk.length - 1);
+        final tmp = chunk[0];
+        chunk[0] = chunk[swapIdx];
+        chunk[swapIdx] = tmp;
+      }
+      deck.addAll(chunk);
     }
     return deck;
   }
@@ -1015,9 +1111,14 @@ class HostServer {
     _history.clear();
     for (var i = 0; i < _players.length; i++) {
       final p = _players[i];
+      final eligibleCount = _eligibleMediaCountForPlayer(p.id);
+      final hostHasCompleteMedia = p.isHost &&
+          p.totalMediaCount > 0 &&
+          eligibleCount >= p.totalMediaCount;
       _players[i] = p.copyWith(
         totalScore: 0,
-        isReady: p.isBot,
+        uploadedMediaCount: eligibleCount,
+        isReady: p.isBot || hostHasCompleteMedia,
       );
     }
     _broadcastLobbyState();
