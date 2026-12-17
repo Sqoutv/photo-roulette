@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +9,7 @@ import 'package:photo_roulette/models/game_state.dart';
 import 'package:photo_roulette/models/lobby_settings.dart';
 import 'package:photo_roulette/models/media_item.dart';
 import 'package:photo_roulette/models/player.dart';
+import 'package:photo_roulette/screens/game_screen.dart';
 import 'package:photo_roulette/screens/join_lobby_screen.dart';
 import 'package:photo_roulette/services/game_controller.dart';
 import 'package:photo_roulette/services/media_source_service.dart';
@@ -17,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeMediaSource implements MediaSourceService {
   int _counter = 0;
   MediaMode? lastMediaMode;
+  Set<String> lastExcludeAssetIds = const {};
 
   static final Uint8List _png1x1 = Uint8List.fromList([
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -48,6 +51,7 @@ class _FakeMediaSource implements MediaSourceService {
     Set<String> excludeAssetIds = const {},
   }) async {
     lastMediaMode = mediaMode;
+    lastExcludeAssetIds = Set<String>.from(excludeAssetIds);
     return List.generate(
       count,
       (i) => _makeItem(
@@ -94,6 +98,27 @@ class _TestGameController extends GameController {
   });
 
   final String tempMediaPath;
+  final StreamController<EmojiReaction> _testReactionController =
+      StreamController<EmojiReaction>.broadcast();
+
+  @override
+  Stream<EmojiReaction> get reactionStream => _testReactionController.stream;
+
+  @override
+  void sendReaction(String emoji) {
+    final summary = snapshot.lastRoundSummary;
+    if (summary == null) return;
+    _testReactionController.add(
+      EmojiReaction(
+        id: 'test_${DateTime.now().microsecondsSinceEpoch}',
+        roundIndex: summary.roundIndex,
+        senderPlayerId: playerId,
+        senderName: playerName.isEmpty ? 'Max' : playerName,
+        emoji: emoji,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
 
   @override
   Future<bool> createAndJoinHostLobby({bool enableLanBeacon = true}) async {
@@ -265,6 +290,12 @@ class _TestGameController extends GameController {
       snapshot: const GameStateSnapshot(),
     );
   }
+
+  @override
+  void dispose() {
+    unawaited(_testReactionController.close());
+    super.dispose();
+  }
 }
 
 Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
@@ -419,6 +450,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(controller.snapshot.phase, GamePhase.roundActive);
 
+      // Fairness: vote counts and voted indicators must stay hidden mid-round
+      expect(find.byKey(const Key('secret_vote_label')), findsOneWidget);
+      expect(find.byIcon(Icons.how_to_vote_rounded), findsNothing);
+
       // Vote for self first, then change vote to bot before round ends!
       final bot = controller.snapshot.players.firstWhere((p) => p.isBot);
       await tester.tap(find.byKey(Key('vote_player_${controller.playerId}')));
@@ -431,13 +466,19 @@ void main() {
       await tester.tap(find.byKey(Key('vote_player_${bot.id}')));
       await tester.pump();
       expect(controller.snapshot.activeRound!.myVoteTargetId, bot.id);
+      expect(find.byIcon(Icons.how_to_vote_rounded), findsNothing);
 
-      // Reveal phase shows owner and fair breakdown
+      // Reveal phase shows owner, media preview, live emoji reactions & fair breakdown
       controller.showRevealForTest();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.textContaining('Auflösung'), findsOneWidget);
+      expect(find.byKey(const Key('reveal_media_preview_card')), findsOneWidget);
+      expect(find.byKey(const Key('react_emoji_🔥')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('react_emoji_🔥')));
+      await tester.pump(const Duration(milliseconds: 120));
       expect(find.text('+790'), findsOneWidget);
+      expect(find.text('790 Pkt.'), findsOneWidget);
 
       // Cleanly unmount widget tree so GameScreen's periodic ticker is disposed
       await tester.pumpWidget(const SizedBox.shrink());
@@ -469,7 +510,7 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(find.text('Faire Punkteformel'), findsOneWidget);
-    expect(find.textContaining('500–1050 Pkt'), findsOneWidget);
+    expect(find.textContaining('500–1050 Pkt.'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('close_scoring_sheet_btn')));
     await tester.pumpAndSettle();
@@ -507,6 +548,47 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byKey(const Key('manual_ip_field')), findsOneWidget);
     expect(find.byKey(const Key('manual_connect_submit_btn')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets(
+      'Post-game deckResetRevision auto-selects fresh media excluding previous assets & GameScreen never renders blank',
+      (WidgetTester tester) async {
+    final fakeSource = _FakeMediaSource();
+    final controller = _TestGameController(
+      gallerySource: fakeSource,
+      demoSource: fakeSource,
+      tempMediaPath: '',
+    );
+    addTearDown(controller.dispose);
+
+    await controller.loadRandomDeck(forceReload: true);
+    final initialAssetIds =
+        controller.selectedDeck.map((e) => e.assetId).whereType<String>().toSet();
+    expect(initialAssetIds.length, 10);
+
+    // Simulate returning to lobby with bumped deckResetRevision
+    controller.setTestState(
+      isHost: true,
+      snapshot: const GameStateSnapshot(
+        phase: GamePhase.lobby,
+        deckResetRevision: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(controller.needsFreshDeckAfterGame, isTrue);
+    expect(fakeSource.lastExcludeAssetIds, containsAll(initialAssetIds));
+    expect(controller.selectedDeck.length, 10);
+
+    // Verify GameScreen shows a recovery view instead of a blank SizedBox.shrink when phase == lobby
+    await tester.pumpWidget(
+      MaterialApp(home: GameScreen(controller: controller)),
+    );
+    await tester.pump();
+    expect(find.text('Zurück zur Lobby...'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

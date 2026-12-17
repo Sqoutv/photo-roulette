@@ -76,7 +76,7 @@ class ScoringInfoSheet extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Schnelligkeit entscheidet nicht allein – Entscheidend sind Treffsicherheit, Seltenheit und ob es dein eigenes Medium ist.',
+                      'Wer schnell rät, punktet nicht automatisch am höchsten – entscheidend sind Treffsicherheit, Seltenheit und ob es dein eigenes Medium ist.',
                       style: TextStyle(
                         color: AppColors.textSecondary,
                         height: 1.4,
@@ -86,22 +86,22 @@ class ScoringInfoSheet extends StatelessWidget {
                     const _FormulaCard(
                       icon: Icons.auto_awesome_rounded,
                       accent: AppColors.primary,
-                      title: 'Fremdes Foto/Video erraten (500–1050 Pkt)',
+                      title: 'Fremdes Foto/Video erraten (500–1050 Pkt.)',
                       bullets: [
                         'Basis: 500 Punkte für jeden richtigen Tipp.',
-                        'Seltenheits-Bonus (0–500 Pkt): Je weniger andere richtig lagen, desto höher der Bonus! Liegst du als Einziger richtig, gibt es volle +500 Pkt.',
-                        'Tempo-Bonus (0–50 Pkt): Nur ein kleiner Tiebreaker für schnelle Entscheider.',
+                        'Seltenheitsbonus (0–500 Pkt.): Je weniger andere richtig lagen, desto höher der Bonus! Liegst du als Einziger richtig, gibt es volle +500 Pkt.',
+                        'Tempobonus (0–50 Pkt.): Kleiner Bonus bei Gleichstand für schnelle Tipps.',
                       ],
                     ),
                     const SizedBox(height: 12),
                     const _FormulaCard(
                       icon: Icons.person_pin_rounded,
                       accent: AppColors.sky,
-                      title: 'Eigenes Foto/Video (250–400 Pkt)',
+                      title: 'Eigenes Foto/Video (250–400 Pkt.)',
                       bullets: [
                         'Eigene Medien geben bewusst weniger Punkte als fremde Treffer.',
                         'Basis: 250 Punkte, wenn du für dich selbst stimmst.',
-                        'Tarnungs-Bonus (0–150 Pkt): Je weniger Mitspieler dich enttarnen, desto mehr Bonus.',
+                        'Tarnungsbonus (0–150 Pkt.): Je weniger Mitspieler dich enttarnen, desto mehr Bonus.',
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -124,12 +124,12 @@ class ScoringInfoSheet extends StatelessWidget {
                           ),
                           SizedBox(height: 6),
                           Text(
-                            '• Du liegst als Einziger bei Max\' Bild richtig:\n'
-                            '  500 Basis + 500 Seltenheit + bis 50 Tempo = bis 1050 Pkt\n'
-                            '• Alle 3 anderen erkennen Max\' Bild:\n'
-                            '  500 Basis + 0 Seltenheit + bis 50 Tempo = bis 550 Pkt\n'
+                            '• Du liegst als Einziger bei Max’ Bild richtig:\n'
+                            '  500 Basis + 500 Seltenheit + bis 50 Tempo = bis 1050 Pkt.\n'
+                            '• Alle 3 anderen erkennen Max’ Bild:\n'
+                            '  500 Basis + 0 Seltenheit + bis 50 Tempo = bis 550 Pkt.\n'
                             '• Eigenes Bild (niemand sonst erkennt dich):\n'
-                            '  250 Basis + 150 Tarnung = 400 Pkt',
+                            '  250 Basis + 150 Tarnung = 400 Pkt.',
                             style: TextStyle(
                               fontSize: 13,
                               height: 1.45,

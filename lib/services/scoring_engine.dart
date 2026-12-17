@@ -24,6 +24,8 @@ class ScoringEngine {
     required int totalRounds,
     required String mediaId,
     required MediaType mediaType,
+    int videoDurationMs = 0,
+    String? mediaUrl,
     required String ownerPlayerId,
     required List<Player> players,
     required Map<String, VoteRecord> votesByVoterId,
@@ -127,6 +129,8 @@ class ScoringEngine {
       totalRounds: totalRounds,
       mediaId: mediaId,
       mediaType: mediaType,
+      videoDurationMs: videoDurationMs,
+      mediaUrl: mediaUrl,
       ownerPlayerId: ownerPlayerId,
       effectiveRoundMs: effectiveRoundMs,
       scores: scores,
@@ -175,8 +179,8 @@ class ScoringEngine {
       final hits = correctOthersCount[bestDetective.id]!;
       awards.add(
         GameAward(
-          title: 'Meisterdetektiv',
-          subtitle: 'Meiste fremde Medien erkannt',
+          title: 'Spürnase',
+          subtitle: 'Meiste fremde Fotos & Videos erkannt',
           emoji: '🕵️',
           playerId: bestDetective.id,
           valueLabel: '$hits Treffer',
@@ -189,8 +193,8 @@ class ScoringEngine {
       final hits = soleSniperCount[bestSniper.id]!;
       awards.add(
         GameAward(
-          title: 'Alleiniger Treffer',
-          subtitle: 'Als Einziger richtig gelegen',
+          title: 'Volltreffer',
+          subtitle: 'Als Einziger richtig getippt',
           emoji: '🎯',
           playerId: bestSniper.id,
           valueLabel: '${hits}x',
@@ -204,7 +208,7 @@ class ScoringEngine {
       awards.add(
         GameAward(
           title: 'Phantom der Galerie',
-          subtitle: 'Niemand hat dein Bild erkannt',
+          subtitle: 'Niemand hat dich erkannt',
           emoji: '👻',
           playerId: bestStealth.id,
           valueLabel: '${fooled}x getarnt',

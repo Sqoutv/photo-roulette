@@ -9,6 +9,7 @@ import '../models/lobby_settings.dart';
 import '../models/media_item.dart';
 import '../models/player.dart';
 import '../models/protocol_message.dart';
+import '../utils/german_text.dart';
 import 'game_client.dart';
 import 'host_server.dart';
 import 'lan_discovery_service.dart';
@@ -37,13 +38,56 @@ class GameController extends ChangeNotifier {
     _stateSub = _client.stateStream.listen(_handleIncomingSnapshot);
     _errorSub = _client.errorStream.listen((err) {
       _lastError = err;
+      _isStartingGame = false;
+      notifyListeners();
+    });
+    _noticeSub = _client.noticeStream.listen((msg) {
+      _lastError = msg;
+      _isStartingGame = false;
+      notifyListeners();
+    });
+    _connLostSub = _client.connectionLostStream.listen((_) {
+      _connectionLost = true;
+      _isStartingGame = false;
+      notifyListeners();
+    });
+    _localNetSub = _discovery.localNetworkBlockedStream.listen((_) {
       notifyListeners();
     });
   }
 
   void _handleIncomingSnapshot(GameStateSnapshot snapshot) {
     _snapshot = snapshot;
+    if (snapshot.phase != GamePhase.lobby) {
+      _isStartingGame = false;
+    }
+
     if (snapshot.phase == GamePhase.lobby &&
+        snapshot.deckResetRevision > _lastKnownDeckResetRevision) {
+      _lastKnownDeckResetRevision = snapshot.deckResetRevision;
+      _lastKnownModeRevision = snapshot.mediaModeRevision;
+      for (final item in _selectedDeck) {
+        final aid = item.assetId;
+        if (aid != null && aid.isNotEmpty) {
+          _recentlyPlayedAssetIds.add(aid);
+        }
+      }
+      while (_recentlyPlayedAssetIds.length > 100) {
+        _recentlyPlayedAssetIds.remove(_recentlyPlayedAssetIds.first);
+      }
+      _selectedDeck = [];
+      _deckMediaMode = snapshot.settings.mediaMode;
+      _needsFreshDeckAfterGame = true;
+      _needsDeckReview = false;
+      _modeChangeNotice =
+          'Neue Runde in der Lobby – deine Fotos & Videos wurden frisch ausgelost.';
+      unawaited(
+        loadRandomDeck(
+          forceReload: true,
+          extraExcludeAssetIds: _recentlyPlayedAssetIds,
+        ),
+      );
+    } else if (snapshot.phase == GamePhase.lobby &&
         snapshot.mediaModeRevision > _lastKnownModeRevision) {
       _lastKnownModeRevision = snapshot.mediaModeRevision;
       if (_selectedDeck.isNotEmpty) {
@@ -62,6 +106,14 @@ class GameController extends ChangeNotifier {
   }
 
   static const int defaultDeckCount = 10;
+  static const List<String> reactionEmojis = [
+    '😂',
+    '🔥',
+    '💀',
+    '🤯',
+    '❤️',
+    '👏',
+  ];
   static const List<String> availableEmojis = [
     '📸',
     '🔥',
@@ -96,6 +148,9 @@ class GameController extends ChangeNotifier {
 
   StreamSubscription<GameStateSnapshot>? _stateSub;
   StreamSubscription<String>? _errorSub;
+  StreamSubscription<String>? _noticeSub;
+  StreamSubscription<void>? _connLostSub;
+  StreamSubscription<bool>? _localNetSub;
   StreamSubscription<List<DiscoveredLobby>>? _discoverySub;
 
   // Profile
@@ -113,14 +168,20 @@ class GameController extends ChangeNotifier {
   String? _deckMessage;
   String? _modeChangeNotice;
   bool _needsDeckReview = false;
+  bool _needsFreshDeckAfterGame = false;
   int _lastKnownModeRevision = 0;
+  int _lastKnownDeckResetRevision = 0;
   int _reconcileToken = 0;
+  final Set<String> _recentlyPlayedAssetIds = <String>{};
   final Set<int> _rerollingIndices = {};
 
   // Lobby & network state
   bool _isHost = false;
   bool _isConnecting = false;
+  bool _isStartingGame = false;
   bool _isUploading = false;
+  bool _connectionLost = false;
+  bool _lastErrorIsLocalNetworkBlocked = false;
   int _uploadedCount = 0;
   int _uploadTotal = 0;
   String? _lastError;
@@ -143,14 +204,20 @@ class GameController extends ChangeNotifier {
   String? get deckMessage => _deckMessage;
   String? get modeChangeNotice => _modeChangeNotice;
   bool get needsDeckReview => _needsDeckReview;
+  bool get needsFreshDeckAfterGame => _needsFreshDeckAfterGame;
   bool isRerollingIndex(int index) => _rerollingIndices.contains(index);
 
   bool get isHost => _isHost;
   bool get isConnecting => _isConnecting;
+  bool get isStartingGame => _isStartingGame;
   bool get isUploading => _isUploading;
+  bool get connectionLost => _connectionLost;
+  bool get lastErrorIsLocalNetworkBlocked => _lastErrorIsLocalNetworkBlocked;
+  bool get localNetworkLikelyBlocked => _discovery.localNetworkLikelyBlocked;
   int get uploadedCount => _uploadedCount;
   int get uploadTotal => _uploadTotal;
   String? get lastError => _lastError;
+  Stream<EmojiReaction> get reactionStream => _client.reactionStream;
   List<DiscoveredLobby> get discoveredLobbies =>
       List.unmodifiable(_discoveredLobbies);
   GameStateSnapshot get snapshot => _snapshot;
@@ -180,15 +247,21 @@ class GameController extends ChangeNotifier {
 
   bool get canHostStartGame =>
       _isHost &&
+      !_isStartingGame &&
       !_isUploading &&
       !_needsDeckReview &&
+      !_needsFreshDeckAfterGame &&
       _selectedDeck.isNotEmpty &&
       _snapshot.players.where((p) => p.isConnected).length >= 2 &&
       incompleteHumanPlayers.isEmpty;
 
   String? get startBlockedReason {
     if (!_isHost) return null;
+    if (_isStartingGame) return 'Prüfe Verbindung aller Spieler...';
     if (_isUploading) return 'Medien werden noch hochgeladen...';
+    if (_needsFreshDeckAfterGame) {
+      return 'Bitte übernimm zuerst deine neu ausgelosten Medien.';
+    }
     if (_needsDeckReview) {
       return 'Bitte prüfe zuerst deine angepassten Medien.';
     }
@@ -197,14 +270,14 @@ class GameController extends ChangeNotifier {
     }
     final activeCount = _snapshot.players.where((p) => p.isConnected).length;
     if (activeCount < 2) {
-      return 'Mindestens 2 Spieler (oder ein Test-Bot) benötigt.';
+      return 'Mindestens 2 Spieler (oder ein Test-Bot) nötig.';
     }
     final incomplete = incompleteHumanPlayers;
     if (incomplete.isNotEmpty) {
       final names = incomplete
           .map((p) => '${p.name} (${p.uploadedMediaCount}/${p.totalMediaCount})')
           .join(', ');
-      return 'Warte auf vollständige Medienauswahl: $names';
+      return 'Warte auf Medienauswahl von: $names';
     }
     return null;
   }
@@ -247,6 +320,7 @@ class GameController extends ChangeNotifier {
 
   void clearError() {
     _lastError = null;
+    _lastErrorIsLocalNetworkBlocked = false;
     notifyListeners();
   }
 
@@ -269,7 +343,10 @@ class GameController extends ChangeNotifier {
     await loadRandomDeck(forceReload: true);
   }
 
-  Future<void> loadRandomDeck({bool forceReload = false}) async {
+  Future<void> loadRandomDeck({
+    bool forceReload = false,
+    Set<String> extraExcludeAssetIds = const {},
+  }) async {
     if (!forceReload &&
         _selectedDeck.isNotEmpty &&
         _deckStatus == MediaDeckStatus.ready) {
@@ -287,7 +364,7 @@ class GameController extends ChangeNotifier {
         _selectedDeck = [];
         _deckStatus = MediaDeckStatus.permissionDenied;
         _deckMessage =
-            'Zugriff auf die Galerie verweigert. Erlaube Foto-Zugriff oder nutze Demo-Medien zum Testen.';
+            'Zugriff auf die Galerie verweigert. Erlaube Fotozugriff oder nutze Demo-Medien zum Testen.';
         notifyListeners();
         return;
       }
@@ -295,6 +372,7 @@ class GameController extends ChangeNotifier {
       final picked = await _activeMediaSource.pickRandomDeck(
         count: defaultDeckCount,
         mediaMode: _deckMediaMode,
+        excludeAssetIds: extraExcludeAssetIds,
       );
 
       if (picked.isEmpty) {
@@ -467,16 +545,17 @@ class GameController extends ChangeNotifier {
       final keptLabel = nextMode == MediaMode.photosOnly ? 'Fotos' : 'Videos';
       final removedLabel =
           nextMode == MediaMode.photosOnly ? 'Video(s)' : 'Foto(s)';
-      return 'Host hat auf "${nextMode.label}" gewechselt – deine $keptCount $keptLabel blieben erhalten, $removedCount $removedLabel wurden entfernt & ersetzt.';
+      return 'Der Host hat auf „${nextMode.label}“ gewechselt – deine $keptCount $keptLabel bleiben, $removedCount $removedLabel wurden ersetzt.';
     }
     if (removedCount > 0 && keptCount == 0) {
-      return 'Host hat auf "${nextMode.label}" gewechselt – $removedCount unpassende Medien wurden ersetzt. Bitte prüfen.';
+      return 'Der Host hat auf „${nextMode.label}“ gewechselt – $removedCount unpassende Medien wurden ersetzt. Bitte kurz prüfen.';
     }
-    return 'Host hat auf "${nextMode.label}" gewechselt – deine bisherigen Medien bleiben erhalten. Überprüfe dein Deck oder würfle neu.';
+    return 'Der Host hat auf „${nextMode.label}“ gewechselt – deine Auswahl bleibt erhalten. Bitte kurz prüfen.';
   }
 
   void markDeckReviewed() {
     _needsDeckReview = false;
+    _needsFreshDeckAfterGame = false;
     _modeChangeNotice = null;
     notifyListeners();
   }
@@ -497,7 +576,10 @@ class GameController extends ChangeNotifier {
       return;
     }
     _deckMediaMode = targetMode;
-    await loadRandomDeck(forceReload: true);
+    await loadRandomDeck(
+      forceReload: true,
+      extraExcludeAssetIds: _recentlyPlayedAssetIds,
+    );
   }
 
   // LAN Discovery
@@ -525,7 +607,9 @@ class GameController extends ChangeNotifier {
     await leaveLobby();
     _isConnecting = true;
     _isHost = true;
+    _connectionLost = false;
     _lastError = null;
+    _lastErrorIsLocalNetworkBlocked = false;
     notifyListeners();
 
     try {
@@ -537,7 +621,7 @@ class GameController extends ChangeNotifier {
       await server.start(
         hostPlayerId: _playerId,
         hostName: safeName,
-        lobbyName: '$safeName\'s Lobby',
+        lobbyName: germanLobbyName(safeName),
         enableLanBeacon: enableLanBeacon,
       );
 
@@ -546,7 +630,7 @@ class GameController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      _lastError = 'Lobby konnte nicht erstellt werden: $e';
+      _lastError = 'Lobby konnte nicht erstellt werden.';
       _isConnecting = false;
       _isHost = false;
       notifyListeners();
@@ -561,7 +645,9 @@ class GameController extends ChangeNotifier {
     await leaveLobby();
     _isConnecting = true;
     _isHost = false;
+    _connectionLost = false;
     _lastError = null;
+    _lastErrorIsLocalNetworkBlocked = false;
     notifyListeners();
 
     try {
@@ -570,8 +656,14 @@ class GameController extends ChangeNotifier {
       _isConnecting = false;
       notifyListeners();
       return true;
-    } catch (e) {
-      _lastError = 'Verbindung zu $hostIp:$port fehlgeschlagen: $e';
+    } on LobbyConnectionException catch (e) {
+      _lastError = e.userMessage;
+      _lastErrorIsLocalNetworkBlocked = e.isLocalNetworkPermissionError;
+      _isConnecting = false;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      _lastError = 'Verbindung zu $hostIp:$port fehlgeschlagen.';
       _isConnecting = false;
       notifyListeners();
       return false;
@@ -583,25 +675,53 @@ class GameController extends ChangeNotifier {
     required int port,
   }) async {
     final safeName = _playerName.trim().isEmpty ? 'Spieler' : _playerName.trim();
-    final initialStateFuture = _client.stateStream
-        .firstWhere((s) => s.players.isNotEmpty)
-        .timeout(const Duration(seconds: 3));
+    final stateCompleter = Completer<GameStateSnapshot>();
+    StreamSubscription<GameStateSnapshot>? stateSub;
+    StreamSubscription<String>? errSub;
 
-    await _client.connect(
-      hostIp: hostIp,
-      port: port,
-      playerId: _playerId,
-      name: safeName,
-      emoji: _playerEmoji,
-      colorValue: _playerColorValue,
-      totalMediaCount: 0,
-    );
+    stateSub = _client.stateStream.listen((s) {
+      if (s.players.isNotEmpty && !stateCompleter.isCompleted) {
+        stateCompleter.complete(s);
+      }
+    });
+    errSub = _client.errorStream.listen((err) {
+      if (!stateCompleter.isCompleted) {
+        stateCompleter.completeError(LobbyConnectionException(userMessage: err));
+      }
+    });
 
     try {
-      _snapshot = await initialStateFuture;
+      await _client.connect(
+        hostIp: hostIp,
+        port: port,
+        playerId: _playerId,
+        name: safeName,
+        emoji: _playerEmoji,
+        colorValue: _playerColorValue,
+        totalMediaCount: 0,
+      );
+
+      final initial =
+          await stateCompleter.future.timeout(const Duration(seconds: 4));
+      _snapshot = initial;
       _deckMediaMode = _snapshot.settings.mediaMode;
       _lastKnownModeRevision = _snapshot.mediaModeRevision;
-    } catch (_) {}
+      _lastKnownDeckResetRevision = _snapshot.deckResetRevision;
+    } on TimeoutException catch (e) {
+      await _client.disconnect();
+      throw LobbyConnectionException(
+        userMessage:
+            'Keine Antwort von $hostIp:$port. Prüfe WLAN & iOS-Einstellung „Lokales Netzwerk“.',
+        isLocalNetworkPermissionError: true,
+        cause: e,
+      );
+    } catch (e) {
+      await _client.disconnect();
+      rethrow;
+    } finally {
+      await stateSub.cancel();
+      await errSub.cancel();
+    }
   }
 
   Future<void> uploadSelectedDeck() async {
@@ -651,7 +771,9 @@ class GameController extends ChangeNotifier {
   }
 
   void startGame() {
-    if (!_isHost) return;
+    if (!_isHost || _isStartingGame) return;
+    _isStartingGame = true;
+    notifyListeners();
     _client.startGame();
   }
 
@@ -662,6 +784,12 @@ class GameController extends ChangeNotifier {
       roundIndex: round.roundIndex,
       targetPlayerId: targetPlayerId,
     );
+  }
+
+  void sendReaction(String emoji) {
+    final summary = _snapshot.lastRoundSummary;
+    if (_snapshot.phase != GamePhase.roundReveal || summary == null) return;
+    _client.sendReaction(roundIndex: summary.roundIndex, emoji: emoji);
   }
 
   void nextRound() {
@@ -681,15 +809,21 @@ class GameController extends ChangeNotifier {
 
   Future<void> leaveLobby() async {
     _isHost = false;
+    _isStartingGame = false;
     _isUploading = false;
+    _connectionLost = false;
+    _lastErrorIsLocalNetworkBlocked = false;
     _uploadedCount = 0;
     _uploadTotal = 0;
     _selectedDeck = [];
     _deckStatus = MediaDeckStatus.idle;
     _deckMediaMode = MediaMode.mixed;
     _needsDeckReview = false;
+    _needsFreshDeckAfterGame = false;
     _modeChangeNotice = null;
     _lastKnownModeRevision = 0;
+    _lastKnownDeckResetRevision = 0;
+    _recentlyPlayedAssetIds.clear();
     await _client.disconnect();
     await _hostServer?.stop();
     _hostServer = null;
@@ -731,6 +865,9 @@ class GameController extends ChangeNotifier {
   void dispose() {
     unawaited(_stateSub?.cancel());
     unawaited(_errorSub?.cancel());
+    unawaited(_noticeSub?.cancel());
+    unawaited(_connLostSub?.cancel());
+    unawaited(_localNetSub?.cancel());
     unawaited(_discoverySub?.cancel());
     unawaited(_discovery.dispose());
     unawaited(_client.dispose());

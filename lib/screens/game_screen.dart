@@ -11,12 +11,16 @@ import '../services/game_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/confetti_overlay.dart';
 import '../widgets/countdown_ring.dart';
+import '../widgets/emoji_reaction_overlay.dart';
 import '../widgets/player_avatar.dart';
 import '../widgets/scoring_info_sheet.dart';
 import '../widgets/video_stage.dart';
+import 'lobby_screen.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key, required this.controller});
+
+  static const String routeName = '/game';
 
   final GameController controller;
 
@@ -27,6 +31,7 @@ class GameScreen extends StatefulWidget {
 class _GameScreenState extends State<GameScreen> {
   Timer? _tickTimer;
   bool _poppedBackToLobby = false;
+  String? _shownError;
 
   @override
   void initState() {
@@ -46,10 +51,47 @@ class _GameScreenState extends State<GameScreen> {
 
   void _onStateChanged() {
     if (!mounted) return;
-    if (widget.controller.snapshot.phase == GamePhase.lobby &&
+    final ctrl = widget.controller;
+    final err = ctrl.lastError;
+    if (err != null && err != _shownError) {
+      _shownError = err;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err)),
+      );
+      ctrl.clearError();
+      _shownError = null;
+    }
+
+    if (ctrl.snapshot.phase == GamePhase.lobby &&
+        !ctrl.connectionLost &&
         !_poppedBackToLobby) {
       _poppedBackToLobby = true;
-      Navigator.of(context).pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _returnToLobbyRoute();
+        }
+      });
+    }
+  }
+
+  void _returnToLobbyRoute() {
+    if (!mounted) return;
+    final ctrl = widget.controller;
+    var foundLobbyRoute = false;
+    Navigator.of(context).popUntil((route) {
+      if (route.settings.name == LobbyScreen.routeName) {
+        foundLobbyRoute = true;
+        return true;
+      }
+      return route.isFirst;
+    });
+    if (!foundLobbyRoute && mounted && ctrl.isConnected) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: LobbyScreen.routeName),
+          builder: (_) => LobbyScreen(controller: ctrl),
+        ),
+      );
     }
   }
 
@@ -96,25 +138,47 @@ class _GameScreenState extends State<GameScreen> {
           child: Scaffold(
             body: AppBackdrop(
               child: SafeArea(
-                child: switch (snap.phase) {
-                  GamePhase.lobby => const SizedBox.shrink(),
-                  GamePhase.roundPrepare => _RoundPrepareView(
-                      round: snap.activeRound,
-                      onQuit: _confirmQuit,
-                    ),
-                  GamePhase.roundActive => _RoundActiveView(
-                      controller: ctrl,
-                      onQuit: _confirmQuit,
-                    ),
-                  GamePhase.roundReveal => _RoundRevealView(
-                      controller: ctrl,
-                      onQuit: _confirmQuit,
-                    ),
-                  GamePhase.gameOver => _GameOverView(
-                      controller: ctrl,
-                      onQuit: _confirmQuit,
-                    ),
-                },
+                child: ctrl.connectionLost
+                    ? _ConnectionLostView(
+                        onExit: () async {
+                          await ctrl.leaveLobby();
+                          if (context.mounted) {
+                            Navigator.of(context)
+                                .popUntil((route) => route.isFirst);
+                          }
+                        },
+                      )
+                    : switch (snap.phase) {
+                        GamePhase.lobby => _ReturningToLobbyView(
+                            onReturn: _returnToLobbyRoute,
+                          ),
+                        GamePhase.roundPrepare => _RoundPrepareView(
+                            round: snap.activeRound,
+                            onQuit: _confirmQuit,
+                          ),
+                        GamePhase.roundActive => snap.activeRound == null
+                            ? _RoundPrepareView(
+                                round: snap.activeRound,
+                                onQuit: _confirmQuit,
+                              )
+                            : _RoundActiveView(
+                                controller: ctrl,
+                                onQuit: _confirmQuit,
+                              ),
+                        GamePhase.roundReveal => snap.lastRoundSummary == null
+                            ? _RoundPrepareView(
+                                round: snap.activeRound,
+                                onQuit: _confirmQuit,
+                              )
+                            : _RoundRevealView(
+                                controller: ctrl,
+                                onQuit: _confirmQuit,
+                              ),
+                        GamePhase.gameOver => _GameOverView(
+                            controller: ctrl,
+                            onQuit: _confirmQuit,
+                          ),
+                      },
               ),
             ),
           ),
@@ -172,7 +236,7 @@ class _RoundPrepareView extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Medium wird im WLAN synchronisiert...',
+            'Nächstes Foto oder Video wird geladen...',
             style: TextStyle(color: AppColors.textSecondary, fontSize: 15),
           ),
           const SizedBox(height: 22),
@@ -262,10 +326,12 @@ class _RoundActiveView extends StatelessWidget {
                             ),
                           ),
                         )
-                      : Text(
-                          '${round.votedPlayerIds.length}/${players.length} Stimmen',
+                      : const Text(
+                          'Geheime Abstimmung',
+                          key: ValueKey('secret_vote_label'),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                             color: AppColors.textSecondary,
@@ -312,8 +378,8 @@ class _RoundActiveView extends StatelessWidget {
               Flexible(
                 child: Text(
                   round.myVoteTargetId == null
-                      ? 'Wem gehört das? Du kannst bis zum Ende umentscheiden.'
-                      : 'Auswahl gespeichert – tippe einen anderen Namen zum Ändern.',
+                      ? 'Wem gehört das? Du kannst dich bis zum Schluss umentscheiden.'
+                      : 'Tipp gespeichert – tippe einen anderen Namen zum Ändern.',
                   textAlign: TextAlign.center,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -342,7 +408,6 @@ class _RoundActiveView extends StatelessWidget {
               itemBuilder: (context, i) {
                 final p = players[i];
                 final isSelected = round.myVoteTargetId == p.id;
-                final hasVoted = round.votedPlayerIds.contains(p.id);
                 final playerColor = Color(p.colorValue);
 
                 return Material(
@@ -392,12 +457,6 @@ class _RoundActiveView extends StatelessWidget {
                               Icons.check_circle_rounded,
                               color: playerColor,
                               size: 18,
-                            )
-                          else if (hasVoted)
-                            const Icon(
-                              Icons.how_to_vote_rounded,
-                              color: AppColors.textSecondary,
-                              size: 15,
                             ),
                         ],
                       ),
@@ -414,7 +473,10 @@ class _RoundActiveView extends StatelessWidget {
 
   Widget _buildMediaStage(ActiveRoundInfo round) {
     final path = round.localMediaPath;
-    if (path == null || path.isEmpty) {
+    final hasFile = path != null && path.isNotEmpty && File(path).existsSync();
+    final netUrl = round.fallbackNetworkUrl;
+
+    if (!hasFile && (netUrl == null || netUrl.isEmpty)) {
       return const Center(
         child: CircularProgressIndicator(color: AppColors.primary),
       );
@@ -422,7 +484,9 @@ class _RoundActiveView extends StatelessWidget {
 
     if (round.mediaType == MediaType.video) {
       return VideoStage(
-        filePath: path,
+        key: ValueKey('active_video_${round.roundIndex}_${round.mediaId}'),
+        filePath: hasFile ? path : null,
+        networkUrl: netUrl,
         durationMs: round.videoDurationMs,
       );
     }
@@ -430,13 +494,29 @@ class _RoundActiveView extends StatelessWidget {
     return InteractiveViewer(
       minScale: 1.0,
       maxScale: 3.5,
-      child: Image.file(
-        File(path),
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => const Center(
-          child: Icon(Icons.broken_image_rounded, size: 48),
-        ),
-      ),
+      child: hasFile
+          ? Image.file(
+              File(path),
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => netUrl != null
+                  ? Image.network(
+                      netUrl,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Center(
+                        child: Icon(Icons.broken_image_rounded, size: 48),
+                      ),
+                    )
+                  : const Center(
+                      child: Icon(Icons.broken_image_rounded, size: 48),
+                    ),
+            )
+          : Image.network(
+              netUrl!,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => const Center(
+                child: Icon(Icons.broken_image_rounded, size: 48),
+              ),
+            ),
     );
   }
 }
@@ -450,6 +530,71 @@ class _RoundRevealView extends StatelessWidget {
   final GameController controller;
   final VoidCallback onQuit;
 
+  Widget _buildRevealMediaPreview(
+    GameStateSnapshot snap,
+    RoundSummary summary,
+  ) {
+    final activeRound = snap.activeRound;
+    final localPath = (activeRound != null &&
+            activeRound.roundIndex == summary.roundIndex)
+        ? activeRound.localMediaPath
+        : null;
+    final hasFile =
+        localPath != null && localPath.isNotEmpty && File(localPath).existsSync();
+    final networkUrl = (activeRound?.fallbackNetworkUrl?.isNotEmpty ?? false)
+        ? activeRound!.fallbackNetworkUrl
+        : (snap.hostIp != null &&
+                snap.hostPort != null &&
+                summary.mediaUrl != null)
+            ? 'http://${snap.hostIp}:${snap.hostPort}${summary.mediaUrl}'
+            : null;
+
+    if (!hasFile && (networkUrl == null || networkUrl.isEmpty)) {
+      return const Center(
+        child: Icon(Icons.photo_outlined, size: 44, color: AppColors.textSecondary),
+      );
+    }
+
+    if (summary.mediaType == MediaType.video) {
+      return VideoStage(
+        key: ValueKey('reveal_video_${summary.roundIndex}_${summary.mediaId}'),
+        filePath: hasFile ? localPath : null,
+        networkUrl: networkUrl,
+        durationMs: summary.videoDurationMs > 0
+            ? summary.videoDurationMs
+            : (activeRound?.videoDurationMs ?? 0),
+      );
+    }
+
+    return InteractiveViewer(
+      minScale: 1.0,
+      maxScale: 3.0,
+      child: hasFile
+          ? Image.file(
+              File(localPath),
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => networkUrl != null
+                  ? Image.network(
+                      networkUrl,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Center(
+                        child: Icon(Icons.broken_image_rounded, size: 42),
+                      ),
+                    )
+                  : const Center(
+                      child: Icon(Icons.broken_image_rounded, size: 42),
+                    ),
+            )
+          : Image.network(
+              networkUrl!,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => const Center(
+                child: Icon(Icons.broken_image_rounded, size: 42),
+              ),
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final snap = controller.snapshot;
@@ -462,8 +607,9 @@ class _RoundRevealView extends StatelessWidget {
     final nowMs = controller.estimatedServerNowMs;
     final autoEndsAt = snap.revealAutoAdvanceEndsAtServerMs;
     final autoSecondsLeft = (autoEndsAt != null && !snap.revealAutoAdvancePaused)
-        ? ((autoEndsAt - nowMs) / 1000).ceil().clamp(0, 15)
+        ? ((autoEndsAt - nowMs) / 1000).ceil().clamp(0, 999)
         : null;
+    final showPreview = snap.settings.enableRevealPreviewAndReactions;
 
     return ResponsiveContainer(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
@@ -490,172 +636,244 @@ class _RoundRevealView extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          if (owner != null)
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Color(owner.colorValue).withValues(alpha: 0.28),
-                    AppColors.surface,
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: Color(owner.colorValue),
-                  width: 1.8,
-                ),
-              ),
-              child: Row(
-                children: [
-                  PlayerAvatar.fromPlayer(owner, size: 52, isHighlighted: true),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          Expanded(
+            child: ListView(
+              children: [
+                if (owner != null)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Color(owner.colorValue).withValues(alpha: 0.28),
+                          AppColors.surface,
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Color(owner.colorValue),
+                        width: 1.8,
+                      ),
+                    ),
+                    child: Row(
                       children: [
-                        Text(
-                          summary.mediaType == MediaType.video
-                              ? 'Dieses Video gehört:'
-                              : 'Dieses Foto gehört:',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            color: AppColors.textSecondary,
-                            fontWeight: FontWeight.w600,
+                        PlayerAvatar.fromPlayer(
+                          owner,
+                          size: 48,
+                          isHighlighted: true,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                summary.mediaType == MediaType.video
+                                    ? 'Dieses Video gehört:'
+                                    : 'Dieses Foto gehört:',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textSecondary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                owner.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          owner.name,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w900,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${summary.correctNonOwnerCount}/${summary.totalNonOwnerCount} richtig',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
+                if (showPreview) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    key: const Key('reveal_media_preview_card'),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      height: 220,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _buildRevealMediaPreview(snap, summary),
+                          EmojiReactionOverlay(
+                            reactionStream: controller.reactionStream,
+                            roundIndex: summary.roundIndex,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
+                      horizontal: 8,
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.surfaceElevated,
-                      borderRadius: BorderRadius.circular(12),
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.border),
                     ),
-                    child: Text(
-                      '${summary.correctNonOwnerCount}/${summary.totalNonOwnerCount} richtig',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12.5,
-                      ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: GameController.reactionEmojis.map((emoji) {
+                        return Material(
+                          color: AppColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            key: Key('react_emoji_$emoji'),
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              HapticFeedback.lightImpact();
+                              controller.sendReaction(emoji);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              child: Text(
+                                emoji,
+                                style: const TextStyle(fontSize: 21),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
                     ),
                   ),
                 ],
-              ),
-            ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: ListView.separated(
-              itemCount: sortedScores.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) {
-                final rs = sortedScores[i];
-                final player = playersById[rs.playerId];
-                if (player == null) return const SizedBox.shrink();
-                final guessed = rs.guessedPlayerId != null
-                    ? playersById[rs.guessedPlayerId]
-                    : null;
+                const SizedBox(height: 10),
+                ...sortedScores.asMap().entries.map((entry) {
+                  final i = entry.key;
+                  final rs = entry.value;
+                  final player = playersById[rs.playerId];
+                  if (player == null) return const SizedBox.shrink();
+                  final guessed = rs.guessedPlayerId != null
+                      ? playersById[rs.guessedPlayerId]
+                      : null;
 
-                return Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: rs.isCorrect
-                          ? AppColors.success.withValues(alpha: 0.6)
-                          : AppColors.border,
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: rs.isCorrect
+                            ? AppColors.success.withValues(alpha: 0.6)
+                            : AppColors.border,
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 24,
-                        child: Text(
-                          '#${i + 1}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textSecondary,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 24,
+                          child: Text(
+                            '#${i + 1}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
                         ),
-                      ),
-                      PlayerAvatar.fromPlayer(player, size: 40),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        PlayerAvatar.fromPlayer(player, size: 40),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                player.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                guessed == null
+                                    ? 'Nicht abgestimmt'
+                                    : (rs.isOwnMedia && rs.isCorrect
+                                        ? 'Eigenes Foto/Video (+${rs.basePoints} Basis, +${rs.camouflageBonus} Tarnung)'
+                                        : (rs.isCorrect
+                                            ? 'Richtig! (+${rs.basePoints} Basis, +${rs.rarityBonus} Seltenheit, +${rs.speedBonus} Tempo)'
+                                            : 'Hat auf ${guessed.emoji} ${guessed.name} getippt')),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: rs.isCorrect
+                                      ? AppColors.success
+                                      : AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Text(
-                              player.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              guessed == null
-                                  ? 'Nicht abgestimmt'
-                                  : (rs.isOwnMedia && rs.isCorrect
-                                      ? 'Eigenes Medium (+${rs.basePoints} Basis, +${rs.camouflageBonus} Tarnung)'
-                                      : (rs.isCorrect
-                                          ? 'Richtig! (+${rs.basePoints} Basis, +${rs.rarityBonus} Seltenheit, +${rs.speedBonus} Tempo)'
-                                          : 'Tippte auf ${guessed.emoji} ${guessed.name}')),
+                              '+${rs.totalDelta}',
                               style: TextStyle(
-                                fontSize: 12,
-                                color: rs.isCorrect
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                                color: rs.totalDelta > 0
                                     ? AppColors.success
                                     : AppColors.textSecondary,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            Text(
+                              '${rs.newTotalScore} Pkt.',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textSecondary,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            '+${rs.totalDelta}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14,
-                              color: rs.totalDelta > 0
-                                  ? AppColors.success
-                                  : AppColors.textSecondary,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                          Text(
-                            '${rs.newTotalScore} Pkt',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textSecondary,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              },
+                      ],
+                    ),
+                  );
+                }),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           if (controller.isHost)
             Row(
               children: [
@@ -698,7 +916,7 @@ class _RoundRevealView extends StatelessWidget {
               ),
               child: Text(
                 snap.revealAutoAdvancePaused
-                    ? 'Host hat pausiert...'
+                    ? 'Der Host hat pausiert...'
                     : (autoSecondsLeft != null
                         ? 'Nächste Runde in ${autoSecondsLeft}s...'
                         : 'Warte auf nächste Runde...'),
@@ -833,7 +1051,7 @@ class _GameOverView extends StatelessWidget {
                               ),
                             ),
                             Text(
-                              '${p.totalScore} Pkt',
+                              '${p.totalScore} Pkt.',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w800,
                                 color: AppColors.sky,
@@ -931,6 +1149,94 @@ class _GameOverView extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ReturningToLobbyView extends StatelessWidget {
+  const _ReturningToLobbyView({required this.onReturn});
+
+  final VoidCallback onReturn;
+
+  @override
+  Widget build(BuildContext context) {
+    return ResponsiveContainer(
+      padding: const EdgeInsets.all(24),
+      child: Center(
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(color: AppColors.primary),
+                const SizedBox(height: 16),
+                const Text(
+                  'Zurück zur Lobby...',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Deine nächste Zufallsauswahl wird vorbereitet.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  onPressed: onReturn,
+                  child: const Text('Zur Lobby'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectionLostView extends StatelessWidget {
+  const _ConnectionLostView({required this.onExit});
+
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context) {
+    return ResponsiveContainer(
+      padding: const EdgeInsets.all(24),
+      child: Center(
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.wifi_off_rounded,
+                  size: 48,
+                  color: AppColors.amber,
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Verbindung getrennt',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Die Verbindung zur Host-Lobby wurde unterbrochen.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: onExit,
+                  child: const Text('Zum Startbildschirm'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

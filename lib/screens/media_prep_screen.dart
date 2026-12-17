@@ -64,6 +64,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
       _navigatedToGame = true;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
+          settings: const RouteSettings(name: GameScreen.routeName),
           builder: (_) => GameScreen(controller: ctrl),
         ),
       );
@@ -75,7 +76,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
     if (ctrl.selectedDeck.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Bitte wähle zuerst Fotos oder Demo-Medien aus.'),
+          content: Text('Bitte wähle zuerst Fotos, Videos oder Demo-Medien aus.'),
         ),
       );
       return;
@@ -86,6 +87,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
     if (widget.isPostJoinFlow) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
+          settings: const RouteSettings(name: LobbyScreen.routeName),
           builder: (_) => LobbyScreen(controller: ctrl),
         ),
       );
@@ -235,7 +237,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'Host-Regel: ${ctrl.snapshot.settings.mediaMode.fullLabel}',
+                                'Modus: ${ctrl.snapshot.settings.mediaMode.fullLabel}',
                                 style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
@@ -297,7 +299,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
                                 ? null
                                 : () => ctrl.rerollAll(),
                             icon: const Icon(Icons.shuffle_rounded),
-                            label: const Text('Alle neu würfeln'),
+                            label: const Text('Neu würfeln'),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -320,7 +322,7 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
                                 : const Icon(Icons.arrow_forward_rounded),
                             label: Text(
                               widget.isPostJoinFlow
-                                  ? 'In Lobby übernehmen'
+                                  ? 'In die Lobby'
                                   : 'Übernehmen',
                             ),
                           ),
@@ -340,15 +342,20 @@ class _MediaPrepScreenState extends State<MediaPrepScreen> {
 
   Widget _buildBody(BuildContext context, GameController ctrl, int cols) {
     if (ctrl.deckStatus == MediaDeckStatus.loading) {
-      return const Center(
+      final loadingLabel = switch (ctrl.snapshot.settings.mediaMode) {
+        MediaMode.photosOnly => 'Zufällige Fotos werden geladen...',
+        MediaMode.videosOnly => 'Zufällige Videos werden geladen...',
+        MediaMode.mixed => 'Zufällige Fotos & Videos werden geladen...',
+      };
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(color: AppColors.primary),
-            SizedBox(height: 14),
+            const CircularProgressIndicator(color: AppColors.primary),
+            const SizedBox(height: 14),
             Text(
-              'Zufällige Fotos & Videos werden geladen...',
-              style: TextStyle(color: AppColors.textSecondary),
+              loadingLabel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ],
         ),

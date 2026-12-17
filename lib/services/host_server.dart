@@ -26,7 +26,8 @@ class HostServer {
   HostServer({
     this.lockCountdownMs = 2000,
     this.prepareTimeoutMs = 4500,
-    this.revealAutoAdvanceMs = 8000,
+    this.revealAutoAdvanceMs,
+    this.startLivenessTimeoutMs = 2500,
     this.defaultStorageBaseDir,
     this.allowLanBeacon = true,
     Random? random,
@@ -34,7 +35,8 @@ class HostServer {
 
   final int lockCountdownMs;
   final int prepareTimeoutMs;
-  final int revealAutoAdvanceMs;
+  final int? revealAutoAdvanceMs;
+  final int startLivenessTimeoutMs;
   final Directory? defaultStorageBaseDir;
   final bool allowLanBeacon;
   final Random _random;
@@ -54,6 +56,7 @@ class HostServer {
   GamePhase _phase = GamePhase.lobby;
   LobbySettings _settings = const LobbySettings();
   int _mediaModeRevision = 0;
+  int _deckResetRevision = 0;
   final List<Player> _players = [];
   final Map<String, _ClientConnection> _connectionsByPlayerId = {};
   final Set<_ClientConnection> _allConnections = {};
@@ -63,12 +66,20 @@ class HostServer {
   int _currentRoundIndex = -1;
   RemoteMediaMeta? _currentMedia;
   int _currentEffectiveRoundMs = 10000;
+  int _currentRevealDurationMs = LobbySettings.defaultRevealPreviewMs;
   int _roundStartedAtMs = 0;
   int _roundEndsAtMs = 0;
   bool _lockCountdownActive = false;
   final Set<String> _prepareReadyPlayerIds = {};
   final Map<String, VoteRecord> _votes = {};
   final List<RoundSummary> _history = [];
+  List<GameAward> _lastAwards = const [];
+
+  bool _startingGameCheck = false;
+  String? _activeLivenessCheckId;
+  final Set<String> _livenessAckedPlayerIds = {};
+  Set<String> _livenessTargetPlayerIds = const {};
+  Completer<void>? _livenessCompleter;
 
   Timer? _prepareTimer;
   Timer? _roundEndTimer;
@@ -260,7 +271,9 @@ class HostServer {
       _mediaById[mediaId] = meta;
 
       _recomputePlayerUploadCounts();
-      _broadcastLobbyState();
+      if (_phase == GamePhase.lobby) {
+        _broadcastLobbyState();
+      }
 
       request.response
         ..statusCode = HttpStatus.ok
@@ -290,7 +303,9 @@ class HostServer {
         } catch (_) {}
       }
       _recomputePlayerUploadCounts();
-      _broadcastLobbyState();
+      if (_phase == GamePhase.lobby) {
+        _broadcastLobbyState();
+      }
     }
     request.response
       ..statusCode = HttpStatus.ok
@@ -484,7 +499,21 @@ class HostServer {
         break;
       case MessageTypes.startGame:
         if (conn.playerId == _hostPlayerId && _phase == GamePhase.lobby) {
-          _startGame(conn);
+          unawaited(_verifyClientsAndStart(conn));
+        }
+        break;
+      case MessageTypes.livenessAck:
+        final pid = conn.playerId;
+        final checkId = payload['checkId'] as String?;
+        if (pid != null &&
+            _activeLivenessCheckId != null &&
+            checkId == _activeLivenessCheckId) {
+          _livenessAckedPlayerIds.add(pid);
+          if (_livenessTargetPlayerIds.every(_livenessAckedPlayerIds.contains) &&
+              _livenessCompleter != null &&
+              !_livenessCompleter!.isCompleted) {
+            _livenessCompleter!.complete();
+          }
         }
         break;
       case MessageTypes.mediaReady:
@@ -506,6 +535,35 @@ class HostServer {
             _phase == GamePhase.roundActive &&
             roundIdx == _currentRoundIndex) {
           _recordVote(voterId: pid, targetPlayerId: targetId);
+        }
+        break;
+      case MessageTypes.sendReaction:
+        final pid = conn.playerId;
+        final roundIdx = payload['roundIndex'] as int?;
+        final rawEmoji = (payload['emoji'] as String? ?? '').trim();
+        if (pid != null &&
+            _phase == GamePhase.roundReveal &&
+            _settings.enableRevealPreviewAndReactions &&
+            roundIdx == _currentRoundIndex &&
+            rawEmoji.isNotEmpty &&
+            rawEmoji.runes.length <= 4) {
+          final sender = _players.where((p) => p.id == pid).firstOrNull;
+          if (sender != null) {
+            final event = EmojiReaction(
+              id: _uuid.v4(),
+              roundIndex: roundIdx!,
+              senderPlayerId: pid,
+              senderName: sender.name,
+              emoji: rawEmoji,
+              createdAtMs: _nowMs(),
+            );
+            _broadcast(
+              ProtocolMessage(
+                type: MessageTypes.reactionEvent,
+                payload: event.toJson(),
+              ),
+            );
+          }
         }
         break;
       case MessageTypes.nextRound:
@@ -551,7 +609,7 @@ class HostServer {
         conn,
         const ProtocolMessage(
           type: MessageTypes.error,
-          payload: {'message': 'Spiel läuft bereits. Bitte auf nächste Runde warten.'},
+          payload: {'message': 'Die Runde läuft bereits – bitte warte auf das nächste Spiel.'},
         ),
       );
       return;
@@ -589,7 +647,108 @@ class HostServer {
     }
 
     _recomputePlayerUploadCounts();
-    _broadcastLobbyState();
+    if (_phase == GamePhase.lobby) {
+      _broadcastLobbyState();
+    } else {
+      _sendReconnectSnapshot(conn);
+    }
+  }
+
+  void _sendReconnectSnapshot(_ClientConnection conn) {
+    final media = _currentMedia;
+    switch (_phase) {
+      case GamePhase.lobby:
+        _broadcastLobbyState();
+        break;
+      case GamePhase.roundPrepare:
+        if (media != null) {
+          _sendTo(
+            conn,
+            ProtocolMessage(
+              type: MessageTypes.roundPrepare,
+              payload: {
+                'roundIndex': _currentRoundIndex,
+                'totalRounds': _roundDeck.length,
+                'mediaId': media.mediaId,
+                'mediaUrl': '/media/${media.mediaId}',
+                'mediaType': media.type.toJson(),
+                'videoDurationMs': media.durationMs,
+                'effectiveRoundMs': _currentEffectiveRoundMs,
+                'players': _players.map((p) => p.toJson()).toList(),
+                'serverNowMs': _nowMs(),
+              },
+            ),
+          );
+        }
+        break;
+      case GamePhase.roundActive:
+        if (media != null) {
+          _sendTo(
+            conn,
+            ProtocolMessage(
+              type: MessageTypes.roundPrepare,
+              payload: {
+                'roundIndex': _currentRoundIndex,
+                'totalRounds': _roundDeck.length,
+                'mediaId': media.mediaId,
+                'mediaUrl': '/media/${media.mediaId}',
+                'mediaType': media.type.toJson(),
+                'videoDurationMs': media.durationMs,
+                'effectiveRoundMs': _currentEffectiveRoundMs,
+                'players': _players.map((p) => p.toJson()).toList(),
+                'serverNowMs': _nowMs(),
+              },
+            ),
+          );
+          _sendTo(
+            conn,
+            ProtocolMessage(
+              type: MessageTypes.roundStart,
+              payload: {
+                'roundIndex': _currentRoundIndex,
+                'startedAtServerMs': _roundStartedAtMs,
+                'endsAtServerMs': _roundEndsAtMs,
+                'effectiveRoundMs': _currentEffectiveRoundMs,
+                'serverNowMs': _nowMs(),
+              },
+            ),
+          );
+        }
+        break;
+      case GamePhase.roundReveal:
+        if (_history.isNotEmpty) {
+          _sendTo(
+            conn,
+            ProtocolMessage(
+              type: MessageTypes.roundReveal,
+              payload: {
+                'summary': _history.last.toJson(),
+                'players': _players.map((p) => p.toJson()).toList(),
+                'autoAdvanceEndsAtServerMs': _revealAutoAdvanceEndsAtMs,
+                'paused': _revealPaused,
+                'serverNowMs': _nowMs(),
+              },
+            ),
+          );
+        }
+        break;
+      case GamePhase.gameOver:
+        final sortedPlayers = List<Player>.from(_players)
+          ..sort((a, b) => b.totalScore.compareTo(a.totalScore));
+        _sendTo(
+          conn,
+          ProtocolMessage(
+            type: MessageTypes.gameOver,
+            payload: {
+              'players': sortedPlayers.map((p) => p.toJson()).toList(),
+              'awards': _lastAwards.map((a) => a.toJson()).toList(),
+              'history': _history.map((h) => h.toJson()).toList(),
+              'serverNowMs': _nowMs(),
+            },
+          ),
+        );
+        break;
+    }
   }
 
   /// Adds a simulated bot player (host-only helper for solo/party testing).
@@ -657,6 +816,107 @@ class HostServer {
     }
   }
 
+  Future<void> _verifyClientsAndStart(_ClientConnection hostConn) async {
+    if (_startingGameCheck || _stopped || _phase != GamePhase.lobby) return;
+    _startingGameCheck = true;
+    try {
+      final kickedNames = <String>[];
+
+      // 1. Remove already disconnected human players first
+      final disconnectedHumans =
+          _players.where((p) => !p.isBot && !p.isConnected).toList();
+      for (final p in disconnectedHumans) {
+        _kickPlayerAndPurgeMedia(p.id);
+        kickedNames.add(p.name);
+      }
+
+      // 2. Probe connected remote human clients for live responsiveness
+      final remoteHumans = _players
+          .where((p) => p.isConnected && !p.isBot && p.id != _hostPlayerId)
+          .toList();
+
+      if (remoteHumans.isNotEmpty) {
+        final checkId = _uuid.v4();
+        _activeLivenessCheckId = checkId;
+        _livenessAckedPlayerIds.clear();
+        _livenessTargetPlayerIds = remoteHumans.map((p) => p.id).toSet();
+        _livenessCompleter = Completer<void>();
+
+        for (final p in remoteHumans) {
+          final conn = _connectionsByPlayerId[p.id];
+          if (conn != null) {
+            _sendTo(
+              conn,
+              ProtocolMessage(
+                type: MessageTypes.livenessCheck,
+                payload: {'checkId': checkId},
+              ),
+            );
+          }
+        }
+
+        await _livenessCompleter!.future.timeout(
+          Duration(milliseconds: startLivenessTimeoutMs),
+          onTimeout: () {},
+        );
+
+        for (final p in remoteHumans) {
+          if (!_livenessAckedPlayerIds.contains(p.id)) {
+            _kickPlayerAndPurgeMedia(p.id);
+            kickedNames.add(p.name);
+          }
+        }
+      }
+
+      if (_stopped || _phase != GamePhase.lobby) return;
+
+      if (kickedNames.isNotEmpty) {
+        _recomputePlayerUploadCounts();
+        _broadcastLobbyState();
+        _sendTo(
+          hostConn,
+          ProtocolMessage(
+            type: MessageTypes.notice,
+            payload: {
+              'message':
+                  'Ohne Reaktion entfernt: ${kickedNames.join(', ')}.',
+            },
+          ),
+        );
+      }
+
+      _startGame(hostConn);
+    } finally {
+      _startingGameCheck = false;
+      _activeLivenessCheckId = null;
+      _livenessTargetPlayerIds = const {};
+      _livenessCompleter = null;
+    }
+  }
+
+  void _kickPlayerAndPurgeMedia(String playerId) {
+    final conn = _connectionsByPlayerId.remove(playerId);
+    if (conn != null) {
+      conn.playerId = null;
+      _allConnections.remove(conn);
+      try {
+        unawaited(conn.socket.close());
+      } catch (_) {}
+    }
+    _players.removeWhere((p) => p.id == playerId);
+
+    final toRemove = _mediaById.values
+        .where((m) => m.ownerPlayerId == playerId)
+        .toList();
+    for (final meta in toRemove) {
+      _mediaById.remove(meta.mediaId);
+      try {
+        final f = File(meta.filePath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+  }
+
   void _startGame(_ClientConnection hostConn) {
     final activePlayers = _players.where((p) => p.isConnected).toList();
     if (activePlayers.length < 2) {
@@ -689,7 +949,7 @@ class HostServer {
           type: MessageTypes.error,
           payload: {
             'message':
-                'Spiel kann nicht gestartet werden – Medien fehlen noch bei: ${incompleteNames.join(', ')}.',
+                'Spiel kann noch nicht starten – es fehlen Medien von: ${incompleteNames.join(', ')}.',
           },
         ),
       );
@@ -961,8 +1221,10 @@ class HostServer {
     final allVoted =
         activeVoters.isNotEmpty && activeVoters.every(_votes.containsKey);
 
+    var shouldBroadcastLock = false;
     if (allVoted && !_lockCountdownActive) {
       _lockCountdownActive = true;
+      shouldBroadcastLock = true;
       final remainingMs = _roundEndsAtMs - now;
       if (remainingMs > lockCountdownMs) {
         _roundEndsAtMs = now + lockCountdownMs;
@@ -974,18 +1236,22 @@ class HostServer {
       }
     }
 
-    _broadcast(
-      ProtocolMessage(
-        type: MessageTypes.voteStatus,
-        payload: {
-          'roundIndex': _currentRoundIndex,
-          'votedPlayerIds': _votes.keys.toList(),
-          'endsAtServerMs': _roundEndsAtMs,
-          'lockCountdownActive': _lockCountdownActive,
-          'serverNowMs': now,
-        },
-      ),
-    );
+    // For fairness, never disclose individual votes or live vote counts mid-round.
+    // Only notify clients when all players have voted and the 2s lock countdown begins.
+    if (shouldBroadcastLock) {
+      _broadcast(
+        ProtocolMessage(
+          type: MessageTypes.voteStatus,
+          payload: {
+            'roundIndex': _currentRoundIndex,
+            'votedPlayerIds': const <String>[],
+            'endsAtServerMs': _roundEndsAtMs,
+            'lockCountdownActive': _lockCountdownActive,
+            'serverNowMs': now,
+          },
+        ),
+      );
+    }
   }
 
   void _finishCurrentRound() {
@@ -999,6 +1265,8 @@ class HostServer {
       totalRounds: _roundDeck.length,
       mediaId: media.mediaId,
       mediaType: media.type,
+      videoDurationMs: media.durationMs,
+      mediaUrl: '/media/${media.mediaId}',
       ownerPlayerId: media.ownerPlayerId,
       players: _players,
       votesByVoterId: _votes,
@@ -1016,8 +1284,14 @@ class HostServer {
     }
 
     _revealPaused = false;
+    final revealDurationMs = revealAutoAdvanceMs ??
+        _settings.effectiveRevealDurationMs(
+          isVideo: media.type == MediaType.video,
+          videoDurationMs: media.durationMs,
+        );
+    _currentRevealDurationMs = revealDurationMs;
     final now = _nowMs();
-    _revealAutoAdvanceEndsAtMs = now + revealAutoAdvanceMs;
+    _revealAutoAdvanceEndsAtMs = now + revealDurationMs;
 
     _broadcast(
       ProtocolMessage(
@@ -1033,7 +1307,7 @@ class HostServer {
     );
 
     _revealAdvanceTimer = Timer(
-      Duration(milliseconds: revealAutoAdvanceMs),
+      Duration(milliseconds: revealDurationMs),
       _advanceToNextRoundOrGameOver,
     );
   }
@@ -1046,9 +1320,9 @@ class HostServer {
     final now = _nowMs();
 
     if (!_revealPaused) {
-      _revealAutoAdvanceEndsAtMs = now + revealAutoAdvanceMs;
+      _revealAutoAdvanceEndsAtMs = now + _currentRevealDurationMs;
       _revealAdvanceTimer = Timer(
-        Duration(milliseconds: revealAutoAdvanceMs),
+        Duration(milliseconds: _currentRevealDurationMs),
         _advanceToNextRoundOrGameOver,
       );
     } else {
@@ -1088,6 +1362,7 @@ class HostServer {
       players: _players,
       history: _history,
     );
+    _lastAwards = awards;
 
     _broadcast(
       ProtocolMessage(
@@ -1109,16 +1384,26 @@ class HostServer {
     _currentMedia = null;
     _votes.clear();
     _history.clear();
+    _lastAwards = const [];
+
+    // Purge all media from the finished game so fresh items are selected next.
+    for (final meta in _mediaById.values.toList()) {
+      try {
+        final f = File(meta.filePath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+    _mediaById.clear();
+    _roundDeck.clear();
+    _deckResetRevision++;
+
     for (var i = 0; i < _players.length; i++) {
       final p = _players[i];
-      final eligibleCount = _eligibleMediaCountForPlayer(p.id);
-      final hostHasCompleteMedia = p.isHost &&
-          p.totalMediaCount > 0 &&
-          eligibleCount >= p.totalMediaCount;
       _players[i] = p.copyWith(
         totalScore: 0,
-        uploadedMediaCount: eligibleCount,
-        isReady: p.isBot || hostHasCompleteMedia,
+        uploadedMediaCount: 0,
+        totalMediaCount: 0,
+        isReady: p.isBot,
       );
     }
     _broadcastLobbyState();
@@ -1135,6 +1420,7 @@ class HostServer {
           'hostPort': _port,
           'settings': _settings.toJson(),
           'mediaModeRevision': _mediaModeRevision,
+          'deckResetRevision': _deckResetRevision,
           'players': _players.map((p) => p.toJson()).toList(),
           'serverNowMs': _nowMs(),
         },

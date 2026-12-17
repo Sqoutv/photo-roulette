@@ -128,6 +128,11 @@ class MessageTypes {
   static const roundReveal = 'round_reveal';
   static const nextRound = 'next_round';
   static const togglePauseReveal = 'toggle_pause_reveal';
+  static const sendReaction = 'send_reaction';
+  static const reactionEvent = 'reaction_event';
+  static const livenessCheck = 'liveness_check';
+  static const livenessAck = 'liveness_ack';
+  static const notice = 'notice';
   static const gameOver = 'game_over';
   static const returnToLobby = 'return_to_lobby';
   static const ping = 'ping';

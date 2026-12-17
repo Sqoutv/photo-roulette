@@ -30,9 +30,37 @@ class LanDiscoveryService {
   Timer? _pruneTimer;
   Timer? _subnetScanTimer;
   StreamController<List<DiscoveredLobby>>? _lobbiesController;
+  final StreamController<bool> _localNetworkBlockedController =
+      StreamController<bool>.broadcast();
   final Map<String, DiscoveredLobby> _discovered = {};
   int _listenGeneration = 0;
   bool _subnetScanRunning = false;
+  bool _localNetworkBlocked = false;
+
+  bool get localNetworkLikelyBlocked => _localNetworkBlocked;
+  Stream<bool> get localNetworkBlockedStream =>
+      _localNetworkBlockedController.stream;
+
+  void _setLocalNetworkBlocked(bool blocked) {
+    if (_localNetworkBlocked == blocked) return;
+    _localNetworkBlocked = blocked;
+    if (!_localNetworkBlockedController.isClosed) {
+      _localNetworkBlockedController.add(blocked);
+    }
+  }
+
+  static bool isVirtualOrTunnelInterface(String name) {
+    final lower = name.toLowerCase();
+    return lower.startsWith('utun') ||
+        lower.startsWith('awdl') ||
+        lower.startsWith('llw') ||
+        lower.startsWith('pdp_ip') ||
+        lower.startsWith('bridge') ||
+        lower.startsWith('lo') ||
+        lower.startsWith('ipsec') ||
+        lower.startsWith('tun') ||
+        lower.startsWith('tap');
+  }
 
   /// Returns the most likely local Wi-Fi IPv4 address for LAN peers to reach.
   static Future<String> resolveLocalIpv4() async {
@@ -42,20 +70,27 @@ class LanDiscoveryService {
         includeLoopback: false,
       );
 
+      String? primaryWifi;
+      String? otherLan;
       String? fallback;
       for (final iface in interfaces) {
         final lowerName = iface.name.toLowerCase();
+        if (isVirtualOrTunnelInterface(lowerName)) continue;
         for (final addr in iface.addresses) {
           final ip = addr.address;
           if (addr.isLoopback || ip.startsWith('169.254.')) continue;
-          if (lowerName.startsWith('en') || lowerName.startsWith('wlan')) {
-            if (_isPrivateIpv4(ip)) return ip;
-          }
-          if (_isPrivateIpv4(ip)) {
+          if (!_isPrivateIpv4(ip)) continue;
+          if (lowerName == 'en0' || lowerName == 'wlan0') {
+            primaryWifi ??= ip;
+          } else if (lowerName.startsWith('en') || lowerName.startsWith('wlan')) {
+            otherLan ??= ip;
+          } else {
             fallback ??= ip;
           }
         }
       }
+      if (primaryWifi != null) return primaryWifi;
+      if (otherLan != null) return otherLan;
       if (fallback != null) return fallback;
     } catch (_) {}
     return '127.0.0.1';
@@ -69,6 +104,7 @@ class LanDiscoveryService {
         includeLoopback: false,
       );
       for (final iface in interfaces) {
+        if (isVirtualOrTunnelInterface(iface.name)) continue;
         for (final addr in iface.addresses) {
           final ip = addr.address;
           if (!addr.isLoopback && !ip.startsWith('169.254.') && _isPrivateIpv4(ip)) {
@@ -173,6 +209,7 @@ class LanDiscoveryService {
 
   Stream<List<DiscoveredLobby>> listenForLobbies() {
     _stopListeningSync();
+    _setLocalNetworkBlocked(false);
     final gen = _listenGeneration;
     final controller = StreamController<List<DiscoveredLobby>>.broadcast();
     _lobbiesController = controller;
@@ -225,6 +262,11 @@ class LanDiscoveryService {
           if (service != null) {
             unawaited(_handleResolvedBonsoirService(service, gen));
           }
+        } else if (event is BonsoirDiscoveryServiceLostEvent) {
+          final lobbyId = event.service.attributes['id'];
+          if (lobbyId != null && _discovered.remove(lobbyId) != null) {
+            _emitLobbies();
+          }
         }
       });
 
@@ -245,14 +287,21 @@ class LanDiscoveryService {
       if ((service.attributes['ip'] ?? '').isNotEmpty) service.attributes['ip']!,
     ];
 
+    var sawPermissionOrRouteError = false;
     for (final ip in candidates.toSet()) {
-      final ok = await _probeHealth(ip, port, gen);
-      if (ok) return;
+      final result = await _probeHealth(ip, port, gen);
+      if (result.reachable) return;
+      if (result.likelyBlocked) {
+        sawPermissionOrRouteError = true;
+      }
     }
 
     final fallbackIp = candidates.firstOrNull;
     final lobbyId = service.attributes['id'];
-    if (fallbackIp != null && lobbyId != null && gen == _listenGeneration) {
+    if (sawPermissionOrRouteError &&
+        fallbackIp != null &&
+        lobbyId != null &&
+        gen == _listenGeneration) {
       _upsertLobby(
         DiscoveredLobby(
           lobbyId: lobbyId,
@@ -344,43 +393,58 @@ class LanDiscoveryService {
     }
   }
 
-  Future<bool> _probeHealth(String ip, int port, int gen) async {
-    if (gen != _listenGeneration) return false;
+  Future<({bool reachable, bool likelyBlocked})> _probeHealth(
+    String ip,
+    int port,
+    int gen,
+  ) async {
+    if (gen != _listenGeneration) {
+      return (reachable: false, likelyBlocked: false);
+    }
     HttpClient? client;
     try {
       client = HttpClient()
-        ..connectionTimeout = const Duration(milliseconds: 350);
+        ..connectionTimeout = const Duration(milliseconds: 500);
       final req = await client
           .get(ip, port, '/health')
-          .timeout(const Duration(milliseconds: 450));
+          .timeout(const Duration(milliseconds: 600));
       final resp =
-          await req.close().timeout(const Duration(milliseconds: 450));
+          await req.close().timeout(const Duration(milliseconds: 600));
       if (resp.statusCode != HttpStatus.ok) {
         await resp.drain<void>();
-        return false;
+        return (reachable: false, likelyBlocked: false);
       }
       final body = await utf8.decodeStream(resp);
       final decoded = jsonDecode(body);
-      if (decoded is! Map<String, dynamic>) return false;
+      if (decoded is! Map<String, dynamic>) {
+        return (reachable: false, likelyBlocked: false);
+      }
       final lobby = DiscoveredLobby.tryFromBeaconJson(
         decoded,
         fallbackIp: ip,
         nowMs: DateTime.now().millisecondsSinceEpoch,
       );
       if (lobby != null && gen == _listenGeneration) {
+        _setLocalNetworkBlocked(false);
         // Use the reachable IP if host advertised loopback or another adapter.
         final reachableLobby =
             (ip != '127.0.0.1' && lobby.hostIp != ip)
                 ? lobby.copyWith(hostIp: ip)
                 : lobby;
         _upsertLobby(reachableLobby);
-        return true;
+        return (reachable: true, likelyBlocked: false);
+      }
+    } on SocketException catch (e) {
+      final code = e.osError?.errorCode;
+      if (code == 1 || code == 51 || code == 64 || code == 65) {
+        _setLocalNetworkBlocked(true);
+        return (reachable: false, likelyBlocked: true);
       }
     } catch (_) {
     } finally {
       client?.close(force: true);
     }
-    return false;
+    return (reachable: false, likelyBlocked: false);
   }
 
   void _upsertLobby(DiscoveredLobby lobby) {
@@ -426,5 +490,6 @@ class LanDiscoveryService {
   Future<void> dispose() async {
     await stopBroadcasting();
     await stopListening();
+    await _localNetworkBlockedController.close();
   }
 }

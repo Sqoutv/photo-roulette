@@ -51,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (ok) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
+          settings: const RouteSettings(name: LobbyScreen.routeName),
           builder: (_) => LobbyScreen(controller: ctrl),
         ),
       );
@@ -156,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                                 ctrl.updateProfile(name: v),
                                             decoration: const InputDecoration(
                                               labelText: 'Dein Spielername',
-                                              hintText: 'z.B. Max',
+                                              hintText: 'z. B. Max',
                                               counterText: '',
                                             ),
                                           ),
@@ -165,7 +166,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ),
                                     const SizedBox(height: 16),
                                     const Text(
-                                      'Avatar-Emoji',
+                                      'Avatar',
                                       style: TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
@@ -281,7 +282,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       ),
                                     )
                                   : const Icon(Icons.celebration_rounded),
-                              label: const Text('Lobby erstellen (Host)'),
+                              label: const Text('Lobby erstellen'),
                             ),
                             const SizedBox(height: 12),
                             OutlinedButton.icon(
@@ -292,7 +293,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             const SizedBox(height: 16),
                             const Text(
-                              'Fotos & Videos wählst du direkt beim Beitritt zur Lobby – passend dazu, ob der Host Videos erlaubt.',
+                              'Fotos & Videos wählst du direkt nach dem Beitritt – passend zu den Regeln des Hosts.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12.5,
@@ -362,7 +363,7 @@ class _HeroBanner extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         const Text(
-          'Zufällige Fotos & Videos · Lokal im WLAN',
+          'Zufällige Fotos & Videos · Im selben WLAN',
           style: TextStyle(
             fontSize: 14.5,
             color: AppColors.textSecondary,

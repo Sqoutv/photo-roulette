@@ -60,7 +60,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
             icon: Icon(
               _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
             ),
-            tooltip: 'Blitzlicht',
+            tooltip: 'Taschenlampe',
           ),
         ],
       ),
@@ -84,7 +84,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        'Kamera nicht verfügbar (${error.errorCode.name}).\nBitte erlaube Kamera-Zugriff in den Einstellungen oder gib die IP manuell ein.',
+                        'Kamera nicht verfügbar (${error.errorCode.name}).\nErlaube den Kamerazugriff in den Einstellungen oder gib die IP manuell ein.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(height: 1.4),
                       ),

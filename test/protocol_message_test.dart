@@ -4,6 +4,7 @@ import 'package:photo_roulette/models/lobby_settings.dart';
 import 'package:photo_roulette/models/media_item.dart';
 import 'package:photo_roulette/models/player.dart';
 import 'package:photo_roulette/models/protocol_message.dart';
+import 'package:photo_roulette/utils/german_text.dart';
 
 void main() {
   group('Protocol & Models serialization', () {
@@ -33,11 +34,59 @@ void main() {
       expect(clamped.includeVideos, isFalse);
 
       final videosOnly = LobbySettings.fromJson(
-        const LobbySettings(mediaMode: MediaMode.videosOnly).toJson(),
+        const LobbySettings(
+          mediaMode: MediaMode.videosOnly,
+          enableRevealPreviewAndReactions: false,
+        ).toJson(),
       );
       expect(videosOnly.mediaMode, MediaMode.videosOnly);
       expect(videosOnly.mediaMode.allowsPhotos, isFalse);
       expect(videosOnly.mediaMode.allowsVideos, isTrue);
+      expect(videosOnly.enableRevealPreviewAndReactions, isFalse);
+
+      // Reveal duration respects 10s minimum or video length when preview is enabled,
+      // and 6s compact reveal when disabled.
+      expect(
+        settings.effectiveRevealDurationMs(isVideo: false, videoDurationMs: 0),
+        10000,
+      );
+      expect(
+        settings.effectiveRevealDurationMs(isVideo: true, videoDurationMs: 4000),
+        10000,
+      );
+      expect(
+        settings.effectiveRevealDurationMs(isVideo: true, videoDurationMs: 18500),
+        18500,
+      );
+      expect(
+        videosOnly.effectiveRevealDurationMs(isVideo: true, videoDurationMs: 18500),
+        6000,
+      );
+    });
+
+    test('germanLobbyName formats German possessives naturally', () {
+      expect(germanLobbyName('Sophia'), 'Sophias Lobby');
+      expect(germanLobbyName('Lena'), 'Lenas Lobby');
+      expect(germanLobbyName('Max'), 'Max’ Lobby');
+      expect(germanLobbyName('Lukas'), 'Lukas’ Lobby');
+      expect(germanLobbyName('Moritz'), 'Moritz’ Lobby');
+      expect(germanLobbyName('   '), 'Photo-Roulette-Lobby');
+    });
+
+    test('EmojiReaction round-trip JSON', () {
+      const reaction = EmojiReaction(
+        id: 'r1',
+        roundIndex: 3,
+        senderPlayerId: 'p2',
+        senderName: 'Lena',
+        emoji: '🔥',
+        createdAtMs: 123456,
+      );
+      final parsed = EmojiReaction.fromJson(reaction.toJson());
+      expect(parsed.id, 'r1');
+      expect(parsed.roundIndex, 3);
+      expect(parsed.senderName, 'Lena');
+      expect(parsed.emoji, '🔥');
     });
 
     test('DiscoveredLobby beacon round-trip works', () {

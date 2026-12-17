@@ -267,9 +267,13 @@ void main() {
       await _waitUntil(() => c2.state.settings.totalRounds == 3);
       expect(c2.state.settings.roundDurationSeconds, 6);
 
+      final c1Reactions = <EmojiReaction>[];
+      final reactSub = c1.reactionStream.listen(c1Reactions.add);
+      addTearDown(reactSub.cancel);
+
       c1.startGame();
 
-      // Play all 3 rounds and track effective durations + scoring
+      // Play all 3 rounds and track effective durations, hidden votes, live reactions & scoring
       final observedDurationsByMediaId = <String, int>{};
 
       for (var roundIdx = 0; roundIdx < 3; roundIdx++) {
@@ -288,19 +292,24 @@ void main() {
         expect(active.localMediaPath, isNotNull);
         expect(await File(active.localMediaPath!).exists(), isTrue);
 
-        // Players cast votes and c2 changes their vote!
+        // Players cast votes and c2 changes their vote; clients MUST NOT see who voted!
         c1.castVote(roundIndex: roundIdx, targetPlayerId: 'host_1');
         c2.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_3');
         await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(c1.state.activeRound!.votedPlayerIds, isEmpty);
+        expect(c2.state.activeRound!.votedPlayerIds, isEmpty);
+        expect(c3.state.activeRound!.votedPlayerIds, isEmpty);
+
         // c2 changes vote to host_1 before c3 votes
         c2.castVote(roundIndex: roundIdx, targetPlayerId: 'host_1');
         expect(c1.state.activeRound!.lockCountdownActive, isFalse);
 
-        // c3 votes -> triggers lockCountdownActive!
+        // c3 votes -> triggers lockCountdownActive (still without leaking votedPlayerIds)!
         final allVotedAt = DateTime.now();
         c3.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_2');
 
         await _waitUntil(() => c1.state.activeRound?.lockCountdownActive == true);
+        expect(c1.state.activeRound!.votedPlayerIds, isEmpty);
         // Even if c3 changes vote during the lock countdown, round ends on schedule!
         c3.castVote(roundIndex: roundIdx, targetPlayerId: 'guest_3');
 
@@ -312,6 +321,14 @@ void main() {
         final elapsedAfterAllVoted = DateTime.now().difference(allVotedAt);
         expect(elapsedAfterAllVoted.inMilliseconds, greaterThanOrEqualTo(500));
         expect(elapsedAfterAllVoted.inMilliseconds, lessThan(2500));
+
+        // Send a live emoji reaction during roundReveal and verify broadcast
+        final reactionsBefore = c1Reactions.length;
+        c2.sendReaction(roundIndex: roundIdx, emoji: '🔥');
+        await _waitUntil(() => c1Reactions.length > reactionsBefore);
+        expect(c1Reactions.last.emoji, '🔥');
+        expect(c1Reactions.last.roundIndex, roundIdx);
+        expect(c1Reactions.last.senderName, 'Lena');
 
         // Verify c2's changed vote (host_1) was recorded
         final summary = c1.state.lastRoundSummary!;
@@ -333,14 +350,22 @@ void main() {
       final guest2 = c1.state.players.firstWhere((p) => p.id == 'guest_2');
       expect(guest2.totalScore, greaterThanOrEqualTo(1000));
 
-      // Return to lobby and verify Host MediaMode.photosOnly purges uploaded videos
-      // while keeping uploaded photos, resets human isReady, and bumps revision.
+      // Return to lobby: MUST purge all previous media, bump deckResetRevision,
+      // and reset all human players so fresh media are selected next round.
+      final deckRevBefore = c1.state.deckResetRevision;
       c1.returnToLobby();
       await _waitUntil(() => c1.state.phase == GamePhase.lobby);
-      c2.setReady(isReady: true);
-      await _waitUntil(
-        () => c1.state.players.firstWhere((p) => p.id == 'guest_2').isReady,
-      );
+      expect(server.totalUploadedMediaCount, 0);
+      expect(c1.state.deckResetRevision, greaterThan(deckRevBefore));
+      expect(c2.state.deckResetRevision, greaterThan(deckRevBefore));
+      expect(c1.state.players.every((p) => !p.isReady && p.uploadedMediaCount == 0), isTrue);
+
+      // Upload mixed media, then verify Host MediaMode.photosOnly purges uploaded videos
+      // while keeping uploaded photos, resets human isReady, and bumps mode revision.
+      await c1.uploadMediaList(items: [item1], source: source);
+      await c2.uploadMediaList(items: [item2], source: source);
+      await c3.uploadMediaList(items: [item3], source: source);
+      await _waitUntil(() => server.totalUploadedMediaCount == 3);
 
       final revBeforeSwitch = c1.state.mediaModeRevision;
       c1.updateSettings(
@@ -368,7 +393,7 @@ void main() {
       await _waitUntil(() => errors.length > errCountBeforePhotos);
       expect(server.phase, GamePhase.lobby);
 
-      // Now c2 & c3 upload photos and mark ready (and c1 confirms ready too)
+      // Now c1, c2 & c3 upload photos and mark ready
       await c1.uploadMediaList(items: [item1], source: source);
       await c2.uploadMediaList(items: [item1C2], source: source);
       await c3.uploadMediaList(items: [item1C3], source: source);
@@ -455,6 +480,112 @@ void main() {
         () => c1.state.phase == GamePhase.gameOver,
         label: 'videosOnly gameOver (phase=${c1.state.phase})',
       );
+    },
+  );
+
+  test(
+    'Unresponsive client is kicked on startGame and reveal uses 10s / video duration',
+    () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('photo_roulette_kick_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final demoPhoto = File('assets/demo/demo_photo_1.png');
+      final server = HostServer(
+        lockCountdownMs: 400,
+        prepareTimeoutMs: 2000,
+        startLivenessTimeoutMs: 450,
+      );
+      await server.start(
+        hostPlayerId: 'host_1',
+        hostName: 'Max',
+        lobbyName: 'Max’ Lobby',
+        preferredPort: 0,
+        enableLanBeacon: false,
+        storageBaseDir: tempDir,
+      );
+      addTearDown(server.stop);
+
+      final hostClient = GameClient(cacheBaseDir: tempDir);
+      addTearDown(hostClient.dispose);
+      await hostClient.connect(
+        hostIp: '127.0.0.1',
+        port: server.port,
+        playerId: 'host_1',
+        name: 'Max',
+        emoji: '📸',
+        colorValue: 0xFFFF4D6D,
+        totalMediaCount: 1,
+      );
+
+      final notices = <String>[];
+      final noticeSub = hostClient.noticeStream.listen(notices.add);
+      addTearDown(noticeSub.cancel);
+
+      final item1 = LocalMediaItem(
+        id: 'm_host_kick_test',
+        type: MediaType.image,
+        durationMs: 0,
+        thumbnailBytes: Uint8List(0),
+      );
+      final source = _TestFileMediaSource(
+        {item1.id: item1},
+        {item1.id: demoPhoto},
+      );
+      await hostClient.uploadMediaList(items: [item1], source: source);
+
+      // Connect a raw WebSocket client that ignores livenessCheck messages
+      final silentWs =
+          await WebSocket.connect('ws://127.0.0.1:${server.port}/ws');
+      addTearDown(() async {
+        try {
+          await silentWs.close();
+        } catch (_) {}
+      });
+      silentWs.add(
+        jsonEncode(
+          const ProtocolMessage(
+            type: MessageTypes.join,
+            payload: {
+              'playerId': 'silent_ghost',
+              'name': 'Geist',
+              'emoji': '👻',
+              'colorValue': 0xFFA855F7,
+              'totalMediaCount': 0,
+            },
+          ).toJson(),
+        ),
+      );
+
+      await _waitUntil(() => server.players.length == 2);
+      // Add a test bot so the game can start after the unresponsive guest is kicked
+      server.addBotPlayer(name: 'Bot-Lena');
+      await _waitUntil(() => server.players.length == 3);
+
+      hostClient.startGame();
+
+      await _waitUntil(
+        () =>
+            notices.isNotEmpty &&
+            server.phase != GamePhase.lobby &&
+            !server.players.any((p) => p.id == 'silent_ghost'),
+        label: 'silent client kicked & game started',
+      );
+      expect(notices.last, contains('Geist'));
+
+      // Finish the first round and verify default 10s reveal duration is scheduled
+      await _waitUntil(() => hostClient.state.phase == GamePhase.roundActive);
+      hostClient.castVote(roundIndex: 0, targetPlayerId: 'host_1');
+      await _waitUntil(() => hostClient.state.phase == GamePhase.roundReveal);
+
+      final endsAt = hostClient.state.revealAutoAdvanceEndsAtServerMs!;
+      final remainingMs = endsAt - hostClient.estimatedServerNowMs;
+      expect(remainingMs, greaterThanOrEqualTo(8500));
+      expect(remainingMs, lessThanOrEqualTo(10500));
     },
   );
 }

@@ -49,10 +49,25 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
           ),
         ),
       );
-    } else if (widget.controller.lastError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.controller.lastError!)),
-      );
+    } else {
+      widget.controller.startDiscovery();
+      final err = widget.controller.lastError;
+      if (err != null) {
+        final showSettings = widget.controller.lastErrorIsLocalNetworkBlocked;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(err),
+            action: showSettings
+                ? SnackBarAction(
+                    label: 'Einstellungen',
+                    onPressed: () {
+                      openAppSettings();
+                    },
+                  )
+                : null,
+          ),
+        );
+      }
     }
   }
 
@@ -63,7 +78,7 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-            'Kamera-Zugriff wird benötigt, um den QR-Code zu scannen.',
+            'Für den QR-Code-Scanner wird Kamerazugriff benötigt.',
           ),
           action: SnackBarAction(
             label: 'Einstellungen',
@@ -244,7 +259,7 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                                   const SizedBox(width: 8),
                                   const Expanded(
                                     child: Text(
-                                      'Lobbies im lokalen WLAN',
+                                      'Lobbys im WLAN',
                                       style: TextStyle(
                                         fontWeight: FontWeight.w700,
                                         fontSize: 16,
@@ -270,6 +285,39 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                                   color: AppColors.textSecondary,
                                 ),
                               ),
+                              if (ctrl.localNetworkLikelyBlocked) ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.amber.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: AppColors.amber.withValues(alpha: 0.55),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.wifi_lock_rounded,
+                                        size: 18,
+                                        color: AppColors.amber,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Expanded(
+                                        child: Text(
+                                          'Zugriff auf das lokale Netzwerk ist ggf. blockiert. Aktiviere „Lokales Netzwerk“ in den iOS-Einstellungen.',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: () => openAppSettings(),
+                                        child: const Text('Öffnen'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 12),
                               if (lobbies.isEmpty)
                                 Container(
@@ -294,7 +342,7 @@ class _JoinLobbyScreenState extends State<JoinLobbyScreen> {
                                       ),
                                       SizedBox(height: 10),
                                       Text(
-                                        'Suche nach offenen Lobbies...',
+                                        'Suche nach offenen Lobbys...',
                                         style: TextStyle(
                                           color: AppColors.textSecondary,
                                         ),

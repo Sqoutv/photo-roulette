@@ -111,12 +111,51 @@ class PlayerRoundScore {
 }
 
 @immutable
+class EmojiReaction {
+  const EmojiReaction({
+    required this.id,
+    required this.roundIndex,
+    required this.senderPlayerId,
+    required this.senderName,
+    required this.emoji,
+    required this.createdAtMs,
+  });
+
+  final String id;
+  final int roundIndex;
+  final String senderPlayerId;
+  final String senderName;
+  final String emoji;
+  final int createdAtMs;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'roundIndex': roundIndex,
+        'senderPlayerId': senderPlayerId,
+        'senderName': senderName,
+        'emoji': emoji,
+        'createdAtMs': createdAtMs,
+      };
+
+  factory EmojiReaction.fromJson(Map<String, dynamic> json) => EmojiReaction(
+        id: json['id'] as String,
+        roundIndex: json['roundIndex'] as int,
+        senderPlayerId: json['senderPlayerId'] as String,
+        senderName: json['senderName'] as String? ?? 'Spieler',
+        emoji: json['emoji'] as String,
+        createdAtMs: json['createdAtMs'] as int? ?? 0,
+      );
+}
+
+@immutable
 class RoundSummary {
   const RoundSummary({
     required this.roundIndex,
     required this.totalRounds,
     required this.mediaId,
     required this.mediaType,
+    this.videoDurationMs = 0,
+    this.mediaUrl,
     required this.ownerPlayerId,
     required this.effectiveRoundMs,
     required this.scores,
@@ -128,6 +167,8 @@ class RoundSummary {
   final int totalRounds;
   final String mediaId;
   final MediaType mediaType;
+  final int videoDurationMs;
+  final String? mediaUrl;
   final String ownerPlayerId;
   final int effectiveRoundMs;
   final List<PlayerRoundScore> scores;
@@ -139,6 +180,8 @@ class RoundSummary {
         'totalRounds': totalRounds,
         'mediaId': mediaId,
         'mediaType': mediaType.toJson(),
+        'videoDurationMs': videoDurationMs,
+        'mediaUrl': mediaUrl,
         'ownerPlayerId': ownerPlayerId,
         'effectiveRoundMs': effectiveRoundMs,
         'scores': scores.map((s) => s.toJson()).toList(),
@@ -151,6 +194,8 @@ class RoundSummary {
         totalRounds: json['totalRounds'] as int,
         mediaId: json['mediaId'] as String,
         mediaType: MediaType.fromJson(json['mediaType'] as String),
+        videoDurationMs: json['videoDurationMs'] as int? ?? 0,
+        mediaUrl: json['mediaUrl'] as String?,
         ownerPlayerId: json['ownerPlayerId'] as String,
         effectiveRoundMs: json['effectiveRoundMs'] as int,
         scores: (json['scores'] as List<dynamic>)
@@ -210,6 +255,7 @@ class ActiveRoundInfo {
     this.votedPlayerIds = const {},
     this.myVoteTargetId,
     this.localMediaPath,
+    this.fallbackNetworkUrl,
   });
 
   final int roundIndex;
@@ -225,6 +271,7 @@ class ActiveRoundInfo {
   final Set<String> votedPlayerIds;
   final String? myVoteTargetId;
   final String? localMediaPath;
+  final String? fallbackNetworkUrl;
 
   ActiveRoundInfo copyWith({
     int? startedAtServerMs,
@@ -233,6 +280,7 @@ class ActiveRoundInfo {
     Set<String>? votedPlayerIds,
     String? myVoteTargetId,
     String? localMediaPath,
+    String? fallbackNetworkUrl,
   }) =>
       ActiveRoundInfo(
         roundIndex: roundIndex,
@@ -248,6 +296,7 @@ class ActiveRoundInfo {
         votedPlayerIds: votedPlayerIds ?? this.votedPlayerIds,
         myVoteTargetId: myVoteTargetId ?? this.myVoteTargetId,
         localMediaPath: localMediaPath ?? this.localMediaPath,
+        fallbackNetworkUrl: fallbackNetworkUrl ?? this.fallbackNetworkUrl,
       );
 }
 
@@ -259,6 +308,7 @@ class GameStateSnapshot {
     this.players = const [],
     this.settings = const LobbySettings(),
     this.mediaModeRevision = 0,
+    this.deckResetRevision = 0,
     this.activeRound,
     this.lastRoundSummary,
     this.revealAutoAdvanceEndsAtServerMs,
@@ -273,6 +323,7 @@ class GameStateSnapshot {
   final List<Player> players;
   final LobbySettings settings;
   final int mediaModeRevision;
+  final int deckResetRevision;
   final ActiveRoundInfo? activeRound;
   final RoundSummary? lastRoundSummary;
   final int? revealAutoAdvanceEndsAtServerMs;
@@ -287,6 +338,7 @@ class GameStateSnapshot {
     List<Player>? players,
     LobbySettings? settings,
     int? mediaModeRevision,
+    int? deckResetRevision,
     ActiveRoundInfo? activeRound,
     bool clearActiveRound = false,
     RoundSummary? lastRoundSummary,
@@ -304,6 +356,7 @@ class GameStateSnapshot {
       players: players ?? this.players,
       settings: settings ?? this.settings,
       mediaModeRevision: mediaModeRevision ?? this.mediaModeRevision,
+      deckResetRevision: deckResetRevision ?? this.deckResetRevision,
       activeRound: clearActiveRound ? null : (activeRound ?? this.activeRound),
       lastRoundSummary: clearLastRoundSummary
           ? null

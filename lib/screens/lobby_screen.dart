@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -14,6 +16,8 @@ import 'media_prep_screen.dart';
 
 class LobbyScreen extends StatefulWidget {
   const LobbyScreen({super.key, required this.controller});
+
+  static const String routeName = '/lobby';
 
   final GameController controller;
 
@@ -51,22 +55,39 @@ class _LobbyScreenState extends State<LobbyScreen> {
       _shownError = null;
     }
 
+    if (ctrl.connectionLost && !_navigatedToGame) {
+      unawaited(ctrl.leaveLobby());
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      return;
+    }
+
     if (ctrl.snapshot.phase != GamePhase.lobby && !_navigatedToGame) {
       _navigatedToGame = true;
       Navigator.of(context)
           .push(
             MaterialPageRoute<void>(
+              settings: const RouteSettings(name: GameScreen.routeName),
               builder: (_) => GameScreen(controller: ctrl),
             ),
           )
           .then((_) {
         _navigatedToGame = false;
+        if (mounted) {
+          _maybeOpenMediaSelectionIfNeeded();
+        }
       });
       return;
     }
 
-    if (!ctrl.isHost &&
-        ctrl.needsDeckReview &&
+    _maybeOpenMediaSelectionIfNeeded();
+  }
+
+  void _maybeOpenMediaSelectionIfNeeded() {
+    if (!mounted) return;
+    final ctrl = widget.controller;
+    final shouldOpen = ctrl.needsFreshDeckAfterGame ||
+        (!ctrl.isHost && ctrl.needsDeckReview);
+    if (shouldOpen &&
         !_openingReviewSheet &&
         !_navigatedToGame &&
         ctrl.snapshot.phase == GamePhase.lobby) {
@@ -222,7 +243,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             Expanded(
                               child: Text(
                                 ctrl.isUploading
-                                    ? 'Lade Medien hoch (${ctrl.uploadedCount}/${ctrl.uploadTotal})...'
+                                    ? 'Lädt Medien hoch (${ctrl.uploadedCount}/${ctrl.uploadTotal})...'
                                     : 'WLAN: $ip:$port',
                                 style: const TextStyle(
                                   fontSize: 13,
@@ -245,7 +266,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               label: Text(
                                 ctrl.selectedDeck.isEmpty
                                     ? 'Medien wählen'
-                                    : 'Deck ändern',
+                                    : 'Auswahl ändern',
                               ),
                             ),
                           ],
@@ -278,7 +299,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                       if (players.any((p) => p.isBot))
                                         TextButton(
                                           onPressed: ctrl.removeTestBots,
-                                          child: const Text('Bots weg'),
+                                          child: const Text('Bots entfernen'),
                                         ),
                                       TextButton.icon(
                                         key: const Key('add_bot_btn'),
@@ -397,8 +418,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               onPressed: ctrl.canHostStartGame
                                   ? ctrl.startGame
                                   : null,
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: const Text('Spiel starten'),
+                              icon: ctrl.isStartingGame
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.play_arrow_rounded),
+                              label: Text(
+                                ctrl.isStartingGame
+                                    ? 'Prüfe Spieler...'
+                                    : 'Spiel starten',
+                              ),
                             ),
                           ],
                         )
@@ -420,7 +454,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ),
                             label: Text(
                               (me?.isReady ?? false)
-                                  ? 'Bereit! (Warte auf Host)'
+                                  ? 'Bereit – warte auf den Host'
                                   : 'Ich bin bereit',
                             ),
                           ),
@@ -478,7 +512,7 @@ class _SettingsCard extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             _SettingSliderRow(
-              label: 'Anzahl Runden',
+              label: 'Rundenanzahl',
               valueLabel: '${settings.totalRounds} Runden',
               value: settings.totalRounds.toDouble(),
               min: LobbySettings.minTotalRounds.toDouble(),
@@ -503,9 +537,9 @@ class _SettingsCard extends StatelessWidget {
             ),
             const Divider(color: AppColors.border, height: 22),
             _SettingSliderRow(
-              label: 'Rundenlänge (Minimum)',
+              label: 'Rundenzeit (Minimum)',
               subtitle:
-                  'Videos laufen mindestens so lange wie ihre eigene Videolänge.',
+                  'Videos laufen mindestens so lange wie ihre eigene Länge.',
               valueLabel: '${settings.roundDurationSeconds}s',
               value: settings.roundDurationSeconds.toDouble(),
               min: LobbySettings.minRoundDurationSeconds.toDouble(),
@@ -550,7 +584,7 @@ class _SettingsCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        'Medien-Modus',
+                        'Medienmodus',
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -577,7 +611,7 @@ class _SettingsCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Bei Wechsel werden nur unpassende Medien entfernt – Spieler prüfen danach ihre Auswahl.',
+                  'Bei einem Wechsel bleiben passende Medien erhalten.',
                   style: TextStyle(
                     fontSize: 12,
                     color: AppColors.textSecondary,
@@ -623,6 +657,64 @@ class _SettingsCard extends StatelessWidget {
                     ),
                   ),
                 ],
+              ],
+            ),
+            const Divider(color: AppColors.border, height: 22),
+            Row(
+              children: [
+                const Icon(
+                  Icons.add_reaction_rounded,
+                  color: AppColors.amber,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Vorschau & Emoji-Reaktionen',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Zeigt Foto/Video nach jeder Runde mit Live-Emojis (10 s bzw. Videolänge).',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (isHost)
+                  Switch.adaptive(
+                    key: const Key('reveal_preview_switch'),
+                    value: settings.enableRevealPreviewAndReactions,
+                    onChanged: (val) => onChanged(
+                      settings.copyWith(enableRevealPreviewAndReactions: val),
+                    ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      settings.enableRevealPreviewAndReactions ? 'An' : 'Aus',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.sky,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ],
@@ -825,7 +917,7 @@ class _PlayerRow extends StatelessWidget {
     }
     if (player.uploadedMediaCount < player.totalMediaCount) {
       return Text(
-        'Lade hoch: ${player.uploadedMediaCount}/${player.totalMediaCount}',
+        'Lädt hoch: ${player.uploadedMediaCount}/${player.totalMediaCount}',
         style: const TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w600,
@@ -835,7 +927,7 @@ class _PlayerRow extends StatelessWidget {
     }
     if (!player.isReady) {
       return Text(
-        '${player.uploadedMediaCount}/${player.totalMediaCount} Medien · Prüfung ausstehend',
+        '${player.uploadedMediaCount}/${player.totalMediaCount} Medien · noch nicht bestätigt',
         style: const TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w600,

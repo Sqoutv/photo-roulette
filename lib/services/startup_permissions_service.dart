@@ -32,7 +32,9 @@ class StartupPermissionsService {
         debugPrint('Foto-Berechtigung beim Start: $e');
       }
 
-      // 2. Local Network prompt (iOS triggers system prompt when browsing mDNS/UDP)
+      // 2. Give iOS a brief moment after dismissing the Photos dialog before
+      //    triggering the Local Network permission prompt.
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       await _triggerLocalNetworkPrompt();
 
       await prefs.setBool(_prefsKey, true);
@@ -73,9 +75,25 @@ class StartupPermissionsService {
         InternetAddress('255.255.255.255'),
         45678,
       );
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          final parts = addr.address.split('.');
+          if (parts.length == 4 && !addr.address.startsWith('169.254.')) {
+            udp.send(
+              const [0],
+              InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
+              45678,
+            );
+          }
+        }
+      }
     } catch (_) {}
 
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 1400));
 
     try {
       await discovery?.stop();

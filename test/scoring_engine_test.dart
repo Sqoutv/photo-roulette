@@ -317,8 +317,8 @@ void main() {
         players: players,
         history: [round1, round2],
       );
-      expect(awards.any((a) => a.title == 'Meisterdetektiv' && a.playerId == 'p1'), isTrue);
-      expect(awards.any((a) => a.title == 'Alleiniger Treffer' && a.playerId == 'p1'), isTrue);
+      expect(awards.any((a) => a.title == 'Spürnase' && a.playerId == 'p1'), isTrue);
+      expect(awards.any((a) => a.title == 'Volltreffer' && a.playerId == 'p1'), isTrue);
       expect(awards.any((a) => a.title == 'Phantom der Galerie' && a.playerId == 'p2'), isTrue);
     });
   });

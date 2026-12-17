@@ -12,6 +12,21 @@ import '../models/player.dart';
 import '../models/protocol_message.dart';
 import 'media_source_service.dart';
 
+class LobbyConnectionException implements Exception {
+  const LobbyConnectionException({
+    required this.userMessage,
+    this.isLocalNetworkPermissionError = false,
+    this.cause,
+  });
+
+  final String userMessage;
+  final bool isLocalNetworkPermissionError;
+  final Object? cause;
+
+  @override
+  String toString() => userMessage;
+}
+
 class GameClient {
   GameClient({this._cacheBaseDir});
 
@@ -21,6 +36,7 @@ class GameClient {
   HttpClient? _httpClient;
   Directory? _cacheDir;
   Timer? _pingTimer;
+  bool _intentionalDisconnect = false;
 
   String? _hostIp;
   int? _hostPort;
@@ -32,14 +48,26 @@ class GameClient {
       StreamController<GameStateSnapshot>.broadcast();
   final StreamController<String> _errorController =
       StreamController<String>.broadcast();
+  final StreamController<String> _noticeController =
+      StreamController<String>.broadcast();
+  final StreamController<EmojiReaction> _reactionController =
+      StreamController<EmojiReaction>.broadcast();
+  final StreamController<void> _connectionLostController =
+      StreamController<void>.broadcast();
 
   GameStateSnapshot get state => _state;
   Stream<GameStateSnapshot> get stateStream => _stateController.stream;
   Stream<String> get errorStream => _errorController.stream;
+  Stream<String> get noticeStream => _noticeController.stream;
+  Stream<EmojiReaction> get reactionStream => _reactionController.stream;
+  Stream<void> get connectionLostStream => _connectionLostController.stream;
   bool get isConnected => _socket != null;
   int get serverOffsetMs => _serverOffsetMs;
   int get estimatedServerNowMs =>
       DateTime.now().millisecondsSinceEpoch + _serverOffsetMs;
+
+  static bool isLocalNetworkErrno(int? code) =>
+      code == 1 || code == 51 || code == 64 || code == 65;
 
   Future<void> connect({
     required String hostIp,
@@ -51,6 +79,7 @@ class GameClient {
     required int totalMediaCount,
   }) async {
     await disconnect();
+    _intentionalDisconnect = false;
 
     _hostIp = hostIp;
     _hostPort = port;
@@ -63,7 +92,7 @@ class GameClient {
     _httpClient = HttpClient()..connectionTimeout = const Duration(seconds: 6);
 
     final wsUrl = 'ws://$hostIp:$port/ws';
-    _socket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 6));
+    _socket = await _connectWebSocketWithRetry(wsUrl, hostIp: hostIp, port: port);
 
     _socket!.listen(
       (dynamic raw) {
@@ -79,15 +108,25 @@ class GameClient {
       onDone: () {
         _pingTimer?.cancel();
         _socket = null;
-        if (!_errorController.isClosed) {
-          _errorController.add('Verbindung zur Lobby getrennt.');
+        if (!_intentionalDisconnect) {
+          if (!_errorController.isClosed) {
+            _errorController.add('Verbindung zur Lobby wurde getrennt.');
+          }
+          if (!_connectionLostController.isClosed) {
+            _connectionLostController.add(null);
+          }
         }
       },
       onError: (Object e) {
         _pingTimer?.cancel();
         _socket = null;
-        if (!_errorController.isClosed) {
-          _errorController.add('Netzwerkfehler: $e');
+        if (!_intentionalDisconnect) {
+          if (!_errorController.isClosed) {
+            _errorController.add('Verbindung unterbrochen.');
+          }
+          if (!_connectionLostController.isClosed) {
+            _connectionLostController.add(null);
+          }
         }
       },
     );
@@ -109,7 +148,88 @@ class GameClient {
     _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) => _sendPing());
   }
 
+  Future<WebSocket> _connectWebSocketWithRetry(
+    String wsUrl, {
+    required String hostIp,
+    required int port,
+  }) async {
+    const attemptTimeoutsMs = [3500, 4000, 4000];
+    const retryDelaysMs = [750, 1000];
+
+    Object? lastErr;
+    for (var attempt = 0; attempt < attemptTimeoutsMs.length; attempt++) {
+      final timeoutMs = attemptTimeoutsMs[attempt];
+      final attemptClient = HttpClient()
+        ..connectionTimeout = Duration(milliseconds: timeoutMs);
+      try {
+        final ws = await WebSocket.connect(wsUrl, customClient: attemptClient)
+            .timeout(Duration(milliseconds: timeoutMs));
+        return ws;
+      } catch (e) {
+        attemptClient.close(force: true);
+        lastErr = e;
+        final isTimeout = e is TimeoutException;
+        final isLocalErrno =
+            e is SocketException && isLocalNetworkErrno(e.osError?.errorCode);
+        if ((isTimeout || isLocalErrno) &&
+            attempt < attemptTimeoutsMs.length - 1) {
+          await Future<void>.delayed(
+            Duration(milliseconds: retryDelaysMs[attempt]),
+          );
+          continue;
+        }
+        break;
+      }
+    }
+
+    throw _mapConnectionException(lastErr, hostIp: hostIp, port: port);
+  }
+
+  LobbyConnectionException _mapConnectionException(
+    Object? err, {
+    required String hostIp,
+    required int port,
+  }) {
+    if (err is LobbyConnectionException) return err;
+    if (err is SocketException) {
+      final code = err.osError?.errorCode;
+      if (isLocalNetworkErrno(code)) {
+        return LobbyConnectionException(
+          userMessage:
+              'Verbindung im WLAN blockiert oder Host nicht erreichbar. Prüfe unter iOS in den Einstellungen „Lokales Netzwerk“.',
+          isLocalNetworkPermissionError: true,
+          cause: err,
+        );
+      }
+      if (code == 61 || code == 111) {
+        return LobbyConnectionException(
+          userMessage:
+              'Lobby unter $hostIp:$port nicht mehr erreichbar (evtl. geschlossen).',
+          cause: err,
+        );
+      }
+      return LobbyConnectionException(
+        userMessage:
+            'Verbindung zu $hostIp:$port fehlgeschlagen. Seid ihr im selben WLAN?',
+        cause: err,
+      );
+    }
+    if (err is TimeoutException) {
+      return LobbyConnectionException(
+        userMessage:
+            'Zeitüberschreitung beim Verbinden mit $hostIp:$port. Prüfe WLAN & „Lokales Netzwerk“.',
+        isLocalNetworkPermissionError: true,
+        cause: err,
+      );
+    }
+    return LobbyConnectionException(
+      userMessage: 'Verbindung zur Lobby fehlgeschlagen.',
+      cause: err,
+    );
+  }
+
   Future<void> disconnect() async {
+    _intentionalDisconnect = true;
     _pingTimer?.cancel();
     _pingTimer = null;
     try {
@@ -247,6 +367,18 @@ class GameClient {
     );
   }
 
+  void sendReaction({required int roundIndex, required String emoji}) {
+    _send(
+      ProtocolMessage(
+        type: MessageTypes.sendReaction,
+        payload: {
+          'roundIndex': roundIndex,
+          'emoji': emoji,
+        },
+      ),
+    );
+  }
+
   void nextRound() {
     _send(const ProtocolMessage(type: MessageTypes.nextRound, payload: {}));
   }
@@ -296,10 +428,13 @@ class GameClient {
         break;
 
       case MessageTypes.lobbyState:
+        final incomingPhase =
+            GamePhase.fromJson(p['phase'] as String? ?? 'lobby');
+        final clearForLobby = incomingPhase == GamePhase.lobby;
         _emitState(
           _state.copyWith(
             lobbyName: p['lobbyName'] as String? ?? _state.lobbyName,
-            phase: GamePhase.fromJson(p['phase'] as String? ?? 'lobby'),
+            phase: incomingPhase,
             hostIp: p['hostIp'] as String?,
             hostPort: p['hostPort'] as int?,
             settings: LobbySettings.fromJson(
@@ -307,12 +442,14 @@ class GameClient {
             ),
             mediaModeRevision:
                 p['mediaModeRevision'] as int? ?? _state.mediaModeRevision,
+            deckResetRevision:
+                p['deckResetRevision'] as int? ?? _state.deckResetRevision,
             players: (p['players'] as List<dynamic>? ?? const [])
                 .map((e) => Player.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList(),
-            clearActiveRound: true,
-            clearLastRoundSummary: true,
-            clearRevealAutoAdvance: true,
+            clearActiveRound: clearForLobby,
+            clearLastRoundSummary: clearForLobby,
+            clearRevealAutoAdvance: clearForLobby,
           ),
         );
         break;
@@ -328,6 +465,9 @@ class GameClient {
         final players = (p['players'] as List<dynamic>? ?? const [])
             .map((e) => Player.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
+        final fallbackUrl = (_hostIp != null && _hostPort != null)
+            ? 'http://$_hostIp:$_hostPort$mediaUrl'
+            : null;
 
         final active = ActiveRoundInfo(
           roundIndex: roundIndex,
@@ -337,6 +477,7 @@ class GameClient {
           mediaType: mediaType,
           videoDurationMs: videoDurationMs,
           effectiveRoundMs: effectiveRoundMs,
+          fallbackNetworkUrl: fallbackUrl,
         );
 
         _emitState(
@@ -371,13 +512,10 @@ class GameClient {
         final active = _state.activeRound;
         if (active == null) break;
         if (p['roundIndex'] != active.roundIndex) break;
-        final voted = (p['votedPlayerIds'] as List<dynamic>? ?? const [])
-            .map((e) => e as String)
-            .toSet();
         _emitState(
           _state.copyWith(
             activeRound: active.copyWith(
-              votedPlayerIds: voted,
+              votedPlayerIds: const {},
               endsAtServerMs: p['endsAtServerMs'] as int?,
               lockCountdownActive: p['lockCountdownActive'] as bool? ?? false,
             ),
@@ -402,6 +540,33 @@ class GameClient {
             revealAutoAdvancePaused: p['paused'] as bool? ?? false,
           ),
         );
+        break;
+
+      case MessageTypes.reactionEvent:
+        try {
+          final event = EmojiReaction.fromJson(p);
+          if (!_reactionController.isClosed) {
+            _reactionController.add(event);
+          }
+        } catch (_) {}
+        break;
+
+      case MessageTypes.livenessCheck:
+        _send(
+          ProtocolMessage(
+            type: MessageTypes.livenessAck,
+            payload: {'checkId': p['checkId']},
+          ),
+        );
+        break;
+
+      case MessageTypes.notice:
+        final noticeText = p['message'] as String?;
+        if (noticeText != null &&
+            noticeText.isNotEmpty &&
+            !_noticeController.isClosed) {
+          _noticeController.add(noticeText);
+        }
         break;
 
       case MessageTypes.togglePauseReveal:
@@ -449,23 +614,31 @@ class GameClient {
     String? localPath;
 
     if (ip != null && port != null && client != null && cacheDir != null) {
-      try {
-        final req = await client.get(ip, port, round.mediaUrl);
-        final resp = await req.close();
-        if (resp.statusCode == HttpStatus.ok) {
-          final ext = _extFromMime(
-            resp.headers.contentType?.mimeType,
-            round.mediaType,
-          );
-          final outFile = File('${cacheDir.path}/${round.mediaId}.$ext');
-          final sink = outFile.openWrite();
-          await resp.pipe(sink);
-          localPath = outFile.path;
-        } else {
-          await resp.drain<void>();
+      for (var attempt = 0; attempt < 2 && localPath == null; attempt++) {
+        try {
+          final req = await client
+              .get(ip, port, round.mediaUrl)
+              .timeout(const Duration(seconds: 8));
+          final resp =
+              await req.close().timeout(const Duration(seconds: 8));
+          if (resp.statusCode == HttpStatus.ok) {
+            final ext = _extFromMime(
+              resp.headers.contentType?.mimeType,
+              round.mediaType,
+            );
+            final outFile = File('${cacheDir.path}/${round.mediaId}.$ext');
+            final sink = outFile.openWrite();
+            await resp.pipe(sink).timeout(const Duration(seconds: 12));
+            localPath = outFile.path;
+          } else {
+            await resp.drain<void>();
+          }
+        } catch (e) {
+          debugPrint('Medien-Download Versuch ${attempt + 1} Fehler: $e');
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+          }
         }
-      } catch (e) {
-        debugPrint('Medien-Download Fehler: $e');
       }
     }
 
@@ -509,5 +682,8 @@ class GameClient {
     await disconnect();
     await _stateController.close();
     await _errorController.close();
+    await _noticeController.close();
+    await _reactionController.close();
+    await _connectionLostController.close();
   }
 }

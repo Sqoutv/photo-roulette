@@ -10,12 +10,14 @@ class VideoStage extends StatefulWidget {
     super.key,
     this.filePath,
     this.assetPath,
+    this.networkUrl,
     this.durationMs = 0,
     this.autoPlay = true,
   });
 
   final String? filePath;
   final String? assetPath;
+  final String? networkUrl;
   final int durationMs;
   final bool autoPlay;
 
@@ -39,7 +41,8 @@ class _VideoStageState extends State<VideoStage> {
   void didUpdateWidget(VideoStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.filePath != widget.filePath ||
-        oldWidget.assetPath != widget.assetPath) {
+        oldWidget.assetPath != widget.assetPath ||
+        oldWidget.networkUrl != widget.networkUrl) {
       _disposeController();
       _initController();
     }
@@ -51,10 +54,16 @@ class _VideoStageState extends State<VideoStage> {
 
     try {
       final VideoPlayerController controller;
-      if (widget.filePath != null && widget.filePath!.isNotEmpty) {
+      if (widget.filePath != null &&
+          widget.filePath!.isNotEmpty &&
+          File(widget.filePath!).existsSync()) {
         controller = VideoPlayerController.file(File(widget.filePath!));
       } else if (widget.assetPath != null && widget.assetPath!.isNotEmpty) {
         controller = VideoPlayerController.asset(widget.assetPath!);
+      } else if (widget.networkUrl != null && widget.networkUrl!.isNotEmpty) {
+        controller = VideoPlayerController.networkUrl(
+          Uri.parse(widget.networkUrl!),
+        );
       } else {
         setState(() => _failed = true);
         return;
